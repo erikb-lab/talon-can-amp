@@ -72,8 +72,8 @@ class DemoBus:
         if self.check:
             time.sleep(0.15)
             v, self.count = self.check.pop(0), self.count + 1
-            return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | canplay.CHECKING, self.count - 1, int(v * 16), 12000, 0, 0)
-        return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | self.state, 0, int(self.fill / canplay.SAMPLES), 12380, 33, 33)
+            return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | canplay.CHECKING, self.count - 1, int(v * 16), 12000, 0, 85)
+        return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | self.state, 0, int(self.fill / canplay.SAMPLES), 12380, 0, 85)
 
     def close(self):
         pass
@@ -181,7 +181,7 @@ class Engine(threading.Thread):
                 "watts": self.watts, "khz": self.khz, "level": round(self.level, 3) if self.mode == "playing" else 0,
                 "tracks": [{k: v for k, v in x.items() if k != "path"} for x in self.tracks],
                 "error": self.error, "errorId": self.error_id,
-                "talon": t and {"state": t.state, "volts": t.supply_mv / 1000, "gaps": t.underruns,
+                "talon": t and {"state": t.state, "volts": t.supply_mv / 1000, "gaps": t.underruns, "temp": t.temp,
                                 "buffer": round(t.fill / canplay.RATE * 1000)},
                 # 92 % of the supply is the most the amp puts out
                 "clean": t and min(canplay.MAX_WATTS, (t.supply_mv / 1000 * 0.92) ** 2 / 2 / self.load()),

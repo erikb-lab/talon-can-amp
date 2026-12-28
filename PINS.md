@@ -16,7 +16,7 @@ pull-ups and the ADC, one pin or pair at a time, and a speaker across the output
 | RA7, RA9, RA10, RB9, RC3 | Held high together, the gate driver wakes up. Which one does it is unknown | works as a group |
 | RA1 | Bridge current, about 4.5 ADC counts per A | rough |
 | RC0 | Supply voltage, about 29 mV per 10-bit ADC count | from one point (9 V) |
-| RC1 | Probably a temperature sensor (0.78 V at room temperature) | guess |
+| RC1 | Temperature: 0.5 V + 10 mV per degree C, it seems. 28 C cold, 41 C with a warm case | follows heat, scale guessed |
 | RA8, RB4 | Firm external pull-ups, function unknown | measured |
 | RB14, RB15 | Held low hard. **Do not drive them high** | measured |
 

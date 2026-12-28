@@ -153,6 +153,7 @@ body.drop aside { outline: 6px dashed var(--primary); outline-offset: -12px; }
     <button data-khz="10">10</button><button data-khz="15">15</button><button data-khz="18">18</button><span>kHz</span></div>
   <div class="chip" id="demo" hidden>Demo, no sound</div>
   <div class="chip" id="gaps" hidden></div>
+  <div class="chip" id="temp" hidden></div>
   <div class="chip" id="volts" hidden></div>
   <div class="chip" id="state" role="status">Connecting</div>
 </header>
@@ -359,10 +360,11 @@ function render() {
   $("seek").setAttribute("aria-valuetext", $("pos").textContent);
 
   $("demo").hidden = !S.demo;
+  $("temp").hidden = !t; if (t) { put("temp", t.temp > 70 ? `${t.temp} °C, turning down` : `${t.temp} °C`); $("temp").classList.toggle("bad", t.temp > 70); }
   $("volts").hidden = !t; if (t) put("volts", `${t.volts.toFixed(1)} V`);
   $("gaps").hidden = !(t && t.gaps && S.mode === "playing"); if (t) put("gaps", `${t.gaps} gaps`);
-  put("state", S.mode === "checking" ? "Checking speaker" : !t ? "Amp not answering" : ["Ready", "Playing", "Tripped: check for a short", "Supply out of range", "Checking speaker"][t.state]);
-  $("state").className = `chip ${S.mode !== "checking" && (!t || t.state === 2 || t.state === 3) ? "bad" : "ok"}`;
+  put("state", S.mode === "checking" ? "Checking speaker" : !t ? "Amp not answering" : ["Ready", "Playing", "Tripped: check for a short", "Supply out of range", "Checking speaker", "Too hot, cooling down"][t.state]);
+  $("state").className = `chip ${S.mode !== "checking" && (!t || t.state === 2 || t.state === 3 || t.state === 5) ? "bad" : "ok"}`;
   if (Date.now() - volHeld > 600) { const v = Math.round(toPos(S.watts)); $("vol").value = v; drawVolume(v); }
   document.querySelectorAll("[data-size]").forEach(b => b.setAttribute("aria-pressed", b.dataset.size === S.size));
   put("check", S.mode === "checking" ? "Checking…" : !S.found ? "No speaker found" : S.ohms ? `About ${S.ohms < 10 ? S.ohms.toFixed(1) : Math.round(S.ohms)} Ω` : "Check speaker");

@@ -28,21 +28,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../can-loader"))
 import canload
 
-ID_CTRL, ID_STAT, ID_AUDIO, PROTOCOL = 0x5A8, 0x5A9, 0x5B1, 2
+ID_CTRL, ID_STAT, ID_AUDIO, PROTOCOL = 0x5A8, 0x5A9, 0x5B1, 3
 RATE, OHMS, MAX_WATTS = 40000, 6, 60
 KHZ, MAX_KHZ = 18.0, 18.0
 SUB_HZ = 20, 120                    # below 20 Hz a cone only wastes its travel
 SAMPLES = 7                         # per CAN frame, see codec.h
 TARGET = 900                        # frames to keep in the Talon's buffer of 1024
 STATES = ["off", "playing", "SWITCHED OFF: too much current, check for a short", "supply voltage out of range",
-          "checking the speaker"]
+          "checking the speaker", "TOO HOT: let it cool to 75 C"]
+HOT = 70                            # degrees C where the amp starts turning itself down, see dsp.h
 CHECKING = 4
 CHECK_MOMENTS = [80 / 120, 120 / 120, 180 / 120, 240 / 120, 300 / 120]     # us before the pulse ends, see amp.c
 
 
 class Status:
     def __init__(self, d):
-        s, self.underruns, self.frames, self.supply_mv, self.amps, self.amps_base = struct.unpack("<BBHHBB", d)
+        s, self.underruns, self.frames, self.supply_mv, self.rise, t = struct.unpack("<BBHHbB", d)
+        self.temp = t - 50                  # degrees C, rough
         if s >> 4 != PROTOCOL:
             raise canload.LoaderError("the Talon runs another version of amp.c: build it and load amp.hex again")
         self.state, self.fill = s & 15, self.frames * SAMPLES       # fill in samples
@@ -304,7 +306,7 @@ def main():
             s = player.latest()
             if not s:
                 raise canload.LoaderError("no answer: is amp.hex running?")
-            print(f"{STATES[s.state]}, supply {s.supply_mv / 1000:.2f} V, current reading {s.amps}")
+            print(f"{STATES[s.state]}, supply {s.supply_mv / 1000:.2f} V, about {s.temp} C")
             return
         if args.action == "check":
             r = player.check()
@@ -322,7 +324,7 @@ def main():
             if time.monotonic() - shown[0] > 0.5:
                 shown[0] = time.monotonic()
                 print(f"\r{args.watts:g} W peak  supply {s.supply_mv / 1000:.1f} V  buffer {s.fill * 1000 / RATE:.0f} ms  "
-                      f"gaps {s.underruns}  current {s.amps - s.amps_base:+d}   ", end="", flush=True)
+                      f"gaps {s.underruns}  {s.temp} C  current {s.rise:+d}   ", end="", flush=True)
 
         s = player.play(read, args.watts, note)
         print(f"\nok finished, {s.underruns if s else '?'} gaps")

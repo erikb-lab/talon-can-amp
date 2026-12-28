@@ -21,6 +21,10 @@ In the window, Space plays and pauses, Esc stops.
 - Dropouts with no gaps counted point to the supply, not the bus. A USB-C trigger board at
   20 V caused them; a 3S LiPo did not.
 - If data stops, the sound glides to silence and the outputs switch off after 0.3 s.
+- Heat: above 70 C the amp turns itself down, to a quarter of the voltage at 85 C, and it switches
+  off at 90 C until it is back under 75 C. The sensor (RC1) sits on the board and its scale is an
+  educated guess: 28 C cold, about 41 C when the case felt warm. The MOSFETs are hotter than that.
+  Written and tested on the PC, never yet reached on the real board.
 - The current trip is a coarse backstop (about 8 A, 15 A for a sub). It does not replace a fuse.
 - Audio uses most of a 1 Mbit/s bus. Give it a bus of its own.
 - The window is served only to this PC, on 127.0.0.1.

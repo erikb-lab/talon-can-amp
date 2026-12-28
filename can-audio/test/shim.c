@@ -6,6 +6,7 @@ void t_steps(int n, int16_t *out) { while (n--) { int d = step(); if (out) *out+
 int t_fill(void) { return fill(); }
 int t_gain(int mv, int supply) { return gain_for((uint16_t)mv, (uint16_t)supply); }
 void t_target(int g) { gain_target = (uint16_t)g; }
+int t_heat(int g, int t50) { return heat_limit((uint16_t)g, (uint8_t)t50); }
 int t_underruns(void) { return underruns; }
 int t_dry(void) { return dry; }
 void t_decode(int16_t *state, const uint8_t *f, int16_t *out, int frames) {

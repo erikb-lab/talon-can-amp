@@ -54,6 +54,18 @@ static uint16_t gain_for(uint16_t peak_mv, uint16_t supply_mv) {
     return counts16 > MAX_D * 16UL ? MAX_D * 16u : (uint16_t)counts16;
 }
 
+// Heat: full volume up to 70 C, a quarter of the voltage at 85 C, off at 90 C and not back on
+// above 75 C. t50 is degrees C + 50. The sensor sits on the board, so the MOSFETs are hotter.
+#define HOT_LESS  (70 + 50)
+#define HOT_LEAST (85 + 50)
+#define HOT_OFF   (90 + 50)
+#define HOT_AGAIN (75 + 50)
+static uint16_t heat_limit(uint16_t g, uint8_t t50) {
+    if (t50 <= HOT_LESS) return g;
+    if (t50 >= HOT_LEAST) return g / 4;
+    return (uint16_t)((uint32_t)g * (uint16_t)(20 - (t50 - HOT_LESS)) / 20);
+}
+
 #ifdef __XC16__
 #define MUL_SU(a, b) __builtin_mulsu(a, b)
 #else

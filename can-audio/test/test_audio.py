@@ -78,6 +78,11 @@ assert worst < 61, worst
 print(f"ok volume: right level on every supply, never above {worst:.1f} W")
 assert L.t_gain(26833, 4000) == 0 and L.t_gain(65535, 6000) == MAX_D * 16
 
+# Heat: less and less, never more, and never a jump.
+g = [L.t_heat(44160, t + 50) for t in range(-50, 200)]
+assert g[: 121] == [44160] * 121 and g[-1] == 11040 and all(0 <= a - b <= 2300 for a, b in zip(g, g[1:])), g[115:140]
+print(f"ok heat: full to 70 C, {g[127] * 100 // 44160} % of the voltage at 77 C, {g[135] * 100 // 44160} % from 85 C")
+
 # Compression on its own: error relative to the sound, and what is left below 15 kHz.
 rng = np.random.default_rng(1)
 pink = np.fft.irfft(np.fft.rfft(rng.standard_normal(RATE * 2)) / np.sqrt(np.maximum(np.arange(RATE + 1), 40)) * (np.arange(RATE + 1) < 30000))
@@ -173,7 +178,7 @@ class Talon:
             if self.state == 1: L.t_steps(n, None)
             self.ticks += n
             if self.ticks % 800 == 0:
-                self.q.append(struct.pack("<BBHHBB", p.PROTOCOL << 4 | self.state, L.t_underruns() & 255, L.t_fill(), self.supply, 33, 33))
+                self.q.append(struct.pack("<BBHHBB", p.PROTOCOL << 4 | self.state, L.t_underruns() & 255, L.t_fill(), self.supply, 0, 78))
 
     def send(self, arb, d, wait=True):
         self.advance(130e-6)
@@ -203,6 +208,8 @@ for late in (0, 0.01):
     assert tal.sent == math.ceil(RATE * 60 / 7) and tal.top < 1023 and gaps <= 1, (tal.sent, tal.top, gaps)
     print(f"ok one minute, freeze chance {late}: no gaps, buffer peak {tal.top} of 1023")
 
+st = p.Status(struct.pack("<BBHHbB", p.PROTOCOL << 4 | 1, 2, 100, 12000, -3, 78))
+assert (st.state, st.underruns, st.fill, st.supply_mv, st.rise, st.temp) == (1, 2, 700, 12000, -3, 28)
 old = struct.pack("<BBHHBB", 0, 0, 0, 12000, 33, 33)
 try:
     p.Status(old); raise AssertionError("old amp accepted")

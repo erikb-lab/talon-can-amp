@@ -6,7 +6,7 @@
 #define ID_CTRL   0x5A8u            // PC: [1 start, peak mV lo, hi, 1 for a sub], [2 volume, peak mV lo, hi], [3 stop] or [4 check speaker]
 #define ID_STAT   0x5A9u            // Talon, every 20 ms
 #define ID_AUDIO  0x5B1u            // PC: one frame of codec.h, 7 samples
-#define PROTOCOL  0x20              // sent with the state, so that canplay.py notices a mismatch
+#define PROTOCOL  0x30              // sent with the state, so that canplay.py notices a mismatch
 
 #define SUPPLY_NUM  29              // RC0 counts x 29 = mV: divider of 9, 3.3 V, 10 bits
 // RA1 rise that switches off, about 3.6 counts per A of supply current (PLAN_ohms.md).
@@ -14,9 +14,10 @@
 #define TRIP_SUB    54              // 15 A +-15 %: below the 20 A of the battery protection
 #define DRY_LIMIT   12000u          // 0.3 s without data: outputs off
 
-enum { OFF = 0, ON = 1, TRIPPED = 2, BAD_SUPPLY = 3, CHECKING = 4 };
+enum { OFF = 0, ON = 1, TRIPPED = 2, BAD_SUPPLY = 3, CHECKING = 4, HOT = 5 };
 static uint8_t state = OFF;
 static uint8_t trip = TRIP_COUNTS;
+static uint8_t temp_50;                         // RC1 in 10 mV: degrees C + 50 if it is what it seems
 static uint16_t peak_mv, supply_mv, amps_base, amps_now;
 
 static uint8_t checking;
@@ -88,6 +89,7 @@ static void driver(int on) {
 static void adc_init(void) {
     ANSELAbits.ANSA1 = 1;                       // RA1 / AN1: bridge current
     ANSELCbits.ANSC0 = 1;                       // RC0 / AN6: supply
+    ANSELCbits.ANSC1 = 1;                       // RC1 / AN7: temperature
     AD1CON1 = 0x00E4;                           // auto sample, auto convert
     AD1CON2 = 0;
     AD1CON3 = 0x9F00;
@@ -96,29 +98,34 @@ static void adc_init(void) {
     AD1CON1bits.ADON = 1;
 }
 
-static uint8_t adc_ch, adc_skip = 1;
+static const uint8_t adc_order[4] = {1, 6, 1, 7};       // the current every other time: it guards
+static uint8_t adc_at, adc_skip = 1;
 
-// Never waits. Alternates between the two inputs, each averaged over about 64 readings.
+// Never waits. Goes round the inputs, each averaged over about 64 readings.
 static void adc_poll(void) {
-    static uint16_t amps_x64, volts_x64;
+    static uint16_t amps_x64, volts_x64, temp_x64;
     if (!AD1CON1bits.DONE) return;
     uint16_t v = ADC1BUF0;
     AD1CON1bits.DONE = 0;
     if (adc_skip) { adc_skip = 0; return; }             // first reading after switching inputs
-    if (adc_ch) volts_x64 += v - (volts_x64 >> 6); else amps_x64 += v - (amps_x64 >> 6);
+    uint8_t in = adc_order[adc_at];
+    if (in == 1) amps_x64 += v - (amps_x64 >> 6);
+    else if (in == 6) volts_x64 += v - (volts_x64 >> 6);
+    else temp_x64 += v - (temp_x64 >> 6);
+    temp_50 = (uint8_t)(((uint32_t)temp_x64 * 330) >> 16);     // full scale 3.3 V = 330
     supply_mv = (volts_x64 >> 6) * SUPPLY_NUM;
     amps_now = amps_x64 >> 6;
-    adc_ch ^= 1;
-    AD1CHS0 = adc_ch ? 6 : 1;
+    adc_at = (adc_at + 1) & 3;
+    AD1CHS0 = adc_order[adc_at];
     adc_skip = 1;
 }
 
 static void amp_off(uint8_t why) {
     if (state == ON) {
         gain_target = 0;
-        if (why == OFF) ms(160);                // fade; a trip switches off at once
+        if (why != TRIPPED) ms(160);            // fade; a trip switches off at once
         IEC3bits.PSEMIE = 0;
-        force(why == OFF ? 1 : 0);
+        force(why != TRIPPED ? 1 : 0);
         ms(5);
     }
     force(0);
@@ -129,6 +136,7 @@ static void amp_off(uint8_t why) {
 
 static void amp_on(void) {
     if (supply_mv < 6000 || supply_mv > 28500) { amp_off(BAD_SUPPLY); return; }
+    if (temp_50 >= HOT_AGAIN) { amp_off(HOT); return; }
     dsp_reset();
     PDC2 = HALF / 2; PDC3 = HALF / 2;
     driver(1);
@@ -137,7 +145,7 @@ static void amp_on(void) {
     ms(5);
     IOCON2bits.OVRENH = 0; IOCON2bits.OVRENL = 0;
     IOCON3bits.OVRENH = 0; IOCON3bits.OVRENL = 0;
-    for (uint16_t i = 0; i < 4000; i++) { adc_poll(); ClrWdt(); Nop(); Nop(); }
+    for (uint16_t i = 0; i < 6000; i++) { adc_poll(); ClrWdt(); Nop(); Nop(); }
     for (int i = 0; i < 20; i++) { ms(1); for (int k = 0; k < 100; k++) adc_poll(); }
     amps_base = amps_now;
     IFS3bits.PSEMIF = 0;
@@ -175,7 +183,7 @@ static void check_wait(uint16_t base) {         // 0.6 s for the output to settl
 
 static void check_send(uint8_t index, uint16_t v) {
     uint8_t d[8] = {CHECKING | PROTOCOL, index, (uint8_t)v, (uint8_t)(v >> 8),
-                    (uint8_t)supply_mv, (uint8_t)(supply_mv >> 8), 0, 0};
+                    (uint8_t)supply_mv, (uint8_t)(supply_mv >> 8), 0, temp_50};
     can_send(ID_STAT, d);
 }
 
@@ -226,7 +234,7 @@ static void check_speaker(void) {
     driver(0);
     PDC2 = HALF / 2; PDC3 = HALF / 2;
     LATB &= ~3;
-    adc_ch = 0; adc_skip = 1;
+    adc_at = 0; adc_skip = 1;
     adc_init();
     check_send(check_fail ? 250 + check_fail : 11, 0);
     if (leave) enter_loader();
@@ -234,9 +242,11 @@ static void check_speaker(void) {
 
 static void report(void) {
     uint16_t f = fill();
-    uint8_t a = amps_now > 255 ? 255 : (uint8_t)amps_now;
+    int16_t rise = state == ON ? (int16_t)(amps_now - amps_base) : 0;
+    if (rise > 127) rise = 127;
+    if (rise < -128) rise = -128;
     uint8_t d[8] = {state | PROTOCOL, (uint8_t)underruns, (uint8_t)f, (uint8_t)(f >> 8),
-                    (uint8_t)supply_mv, (uint8_t)(supply_mv >> 8), a, (uint8_t)amps_base};
+                    (uint8_t)supply_mv, (uint8_t)(supply_mv >> 8), (uint8_t)rise, temp_50};
     can_send(ID_STAT, d);
 }
 
@@ -275,8 +285,9 @@ int main(void) {
         }
         adc_poll();
         if (state == ON) {
-            gain_target = gain_for(peak_mv, supply_mv);
+            gain_target = heat_limit(gain_for(peak_mv, supply_mv), temp_50);
             if (amps_now > amps_base + trip) amp_off(TRIPPED);
+            else if (temp_50 >= HOT_OFF) amp_off(HOT);
             else if (dry > DRY_LIMIT) amp_off(OFF);
         }
         if ((uint16_t)(TMR1 - last) < 4688) continue;       // 20 ms

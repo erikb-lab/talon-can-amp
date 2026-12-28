@@ -1,15 +1,16 @@
 //! Where the sound comes from, and its way to 40 kHz mono: files, this PC's Talon Amp output, tones.
 use crate::can::RATE;
+#[cfg(not(target_os = "android"))]
 use pipewire as pw;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(not(target_os = "android"))]
+use std::{io::Read, process::{Child, Command, Stdio}};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, OnceLock};
+use crate::platform;
 use std::time::Duration;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
@@ -158,7 +159,7 @@ fn open(path: &Path) -> Option<Opened> {
     if let Some(e) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(e);
     }
-    let stream = MediaSourceStream::new(Box::new(File::open(path).ok()?), Default::default());
+    let stream = MediaSourceStream::new(Box::new(platform::open(path)?), Default::default());
     let format = symphonia::default::get_probe().probe(&hint, stream, Default::default(), Default::default()).ok()?;
     let t = format.default_track(TrackType::Audio)?;
     let params = t.codec_params.as_ref()?.audio()?;
@@ -173,8 +174,9 @@ fn open(path: &Path) -> Option<Opened> {
 }
 
 /// Title, artist and length. What the built-in decoders cannot read, ffprobe may.
-pub fn probe(path: &Path) -> Result<Info, String> {
-    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+pub fn probe(path: &Path, name: Option<&str>) -> Result<Info, String> {
+    let file = name.map_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned(), str::to_owned);
+    let name = Path::new(&file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let mut own = None;
     if let Some(mut o) = open(path).filter(|o| o.dur > 0.0) {
         let (mut title, mut artist) = (None, None);
@@ -192,11 +194,22 @@ pub fn probe(path: &Path) -> Result<Info, String> {
         }
         own = Some(o.dur);
     }
+    other_probe(path, &file, name, own)
+}
+
+#[cfg(target_os = "android")]
+fn other_probe(path: &Path, file: &str, name: String, own: Option<f64>) -> Result<Info, String> {
+    let dur = own.or_else(|| Some(crate::media::Media::open(platform::open(path)?)?.dur)).ok_or(format!("{file} has no sound this can play"))?;
+    Ok(Info { title: name, artist: String::new(), dur })
+}
+
+#[cfg(not(target_os = "android"))]
+fn other_probe(path: &Path, file: &str, name: String, own: Option<f64>) -> Result<Info, String> {
     let args = ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name:stream_tags=title,artist:format=duration:format_tags=title,artist", "-of", "json"];
     let out = Command::new("ffprobe").args(args).arg(path).output();
     let v: serde_json::Value = out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
     if own.is_none() && v["streams"].as_array().is_none_or(|s| s.is_empty()) {
-        return Err(format!("{} has no sound this can play", path.file_name().unwrap_or_default().to_string_lossy()));
+        return Err(format!("{} has no sound this can play", file));
     }
     let tag = |want: &str| {
         [&v["format"]["tags"], &v["streams"][0]["tags"]].into_iter().filter_map(|t| t.as_object()).find_map(|tags| {
@@ -222,12 +235,13 @@ pub struct Song {
 impl Song {
     pub fn new(path: PathBuf, start: f64, khz: f32) -> Song {
         let (to, from) = sync_channel(24);
-        std::thread::spawn(move || {
-            // If the built-in decoder fails, even halfway or by a crash, ffmpeg goes on from there.
+        let decoder = std::thread::Builder::new().name("decoder".into());
+        let _ = decoder.spawn(move || {
+            // If the built-in decoder fails, even halfway or by a crash, ffmpeg or Android goes on from there.
             let sent = AtomicUsize::new(0);
             let own = || decode(&path, start, khz, &to, &sent);
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(own)).ok().flatten().is_none() {
-                decode_ffmpeg(&path, start + sent.load(Relaxed) as f64 / RATE as f64, khz, &to);
+                decode_other(&path, start + sent.load(Relaxed) as f64 / RATE as f64, khz, &to);
             }
         });
         // Have something in hand before the amp switches on.
@@ -307,7 +321,9 @@ fn decode(path: &Path, start: f64, khz: f32, to: &SyncSender<Vec<f32>>, done: &A
     (done.load(Relaxed) > 0).then_some(())
 }
 
+#[cfg(not(target_os = "android"))]
 struct Kill(Child);
+#[cfg(not(target_os = "android"))]
 impl Drop for Kill {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -315,7 +331,23 @@ impl Drop for Kill {
     }
 }
 
-fn decode_ffmpeg(path: &Path, start: f64, khz: f32, to: &SyncSender<Vec<f32>>) -> Option<()> {
+#[cfg(target_os = "android")]
+fn decode_other(path: &Path, start: f64, khz: f32, to: &SyncSender<Vec<f32>>) -> Option<()> {
+    let (mut shaper, mut rate, mut mono) = (None, 0, vec![]);
+    crate::media::Media::open(platform::open(path)?)?.play(start, |r, channels, all| {
+        if r != rate {
+            (shaper, rate) = (Some(Shaper::new(r, khz)), r);
+        }
+        mix(all, channels, &mut mono);
+        let mut out = Vec::new();
+        shaper.as_mut().unwrap().run(&mono, &mut out);
+        to.send(out).is_ok()
+    });
+    Some(())
+}
+
+#[cfg(not(target_os = "android"))]
+fn decode_other(path: &Path, start: f64, khz: f32, to: &SyncSender<Vec<f32>>) -> Option<()> {
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error", "-nostdin", "-ss", &start.to_string(), "-i"]).arg(path);
     cmd.args(["-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"]).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -367,16 +399,39 @@ impl Ring {
     }
 }
 
-/// This PC's extra sound output. It exists as long as this does.
+fn ring() -> Arc<Ring> {
+    Arc::new(Ring { buf: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: AtomicUsize::new(0), tail: AtomicUsize::new(0) })
+}
+
+/// This PC's extra sound output, which exists as long as this does. On a phone, what other apps play.
 pub struct Output {
     ring: Arc<Ring>,
+    #[cfg(not(target_os = "android"))]
     quit: pw::channel::Sender<()>,
+    #[cfg(not(target_os = "android"))]
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(target_os = "android")]
+static PHONE: OnceLock<Arc<Ring>> = OnceLock::new();
+/// Stereo at 48 kHz, from one thread only.
+#[cfg(target_os = "android")]
+pub fn phone_plays(stereo: &[f32]) {
+    if let Some(r) = PHONE.get() {
+        stereo.chunks_exact(2).for_each(|f| r.push((f[0] + f[1]) / 2.0));
+    }
+}
+#[cfg(target_os = "android")]
+impl Output {
+    pub fn new(_: &str, _: &str) -> Result<Output, String> {
+        Ok(Output { ring: PHONE.get_or_init(ring).clone() })
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 impl Output {
     pub fn new(name: &'static str, label: &'static str) -> Result<Output, String> {
-        let ring = Arc::new(Ring { buf: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: AtomicUsize::new(0), tail: AtomicUsize::new(0) });
+        let ring = ring();
         let (quit, asked) = pw::channel::channel::<()>();
         let failed = Arc::new(OnceLock::new());
         let (r, f) = (ring.clone(), failed.clone());
@@ -393,6 +448,9 @@ impl Output {
         }
         Ok(Output { ring, quit, thread: Some(thread) })
     }
+}
+
+impl Output {
     pub fn listen(&self, khz: f32) -> Live {
         let all = self.ring.len();
         self.ring.take(all, &mut Vec::new());
@@ -400,6 +458,7 @@ impl Output {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Drop for Output {
     fn drop(&mut self) {
         let _ = self.quit.send(());
@@ -409,6 +468,7 @@ impl Drop for Output {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn serve(name: &str, label: &str, ring: Arc<Ring>, asked: pw::channel::Receiver<()>, up: SyncSender<()>) -> Result<(), pw::Error> {
     use pw::spa::{param::ParamType, param::audio::*, pod::*, utils::*};
     pw::init();
@@ -544,7 +604,7 @@ mod tests {
                 continue;
             }
             assert_eq!(open(&path).is_some(), own, "{ext}");
-            let i = probe(&path).unwrap();
+            let i = probe(&path, None).unwrap();
             assert!((i.dur - 6.0).abs() < 0.15, "{ext} {}", i.dur);
             assert_eq!((i.title.as_str(), i.artist.as_str()), ("Höh & <b>", "Me"), "{ext}");
             for (start, want) in [(0.0, 400.0), (3.0, 700.0)] {
@@ -566,7 +626,7 @@ mod tests {
             println!("{ext} ok");
         }
         std::fs::write(dir.join("no.mp3"), b"hello").unwrap();
-        assert!(probe(&dir.join("no.mp3")).is_err());
+        assert!(probe(&dir.join("no.mp3"), None).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -233,7 +233,7 @@ impl Engine {
         };
         let e = Engine { shared: Arc::new(Mutex::new(shared)), output: Arc::new(output) };
         let me = e.clone();
-        std::thread::spawn(move || me.run(open));
+        std::thread::Builder::new().name("engine".into()).spawn(move || me.run(open)).expect("a thread");
         e
     }
 
@@ -311,8 +311,8 @@ impl Engine {
             _ => s.restart(),
         }
     }
-    pub fn add(&self, path: &Path) -> Result<(), String> {
-        let i = sound::probe(path)?;
+    pub fn add(&self, path: &Path, name: Option<&str>) -> Result<(), String> {
+        let i = sound::probe(path, name)?;
         let mut s = self.lock();
         let id = s.next_id;
         s.next_id += 1;
@@ -332,6 +332,11 @@ impl Engine {
 
     // The thread
     fn run(&self, mut open: Open) {
+        // Phones hurry other threads along. Refused is fine too.
+        #[cfg(target_os = "android")]
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, -16);
+        }
         let mut trouble = String::new();
         loop {
             let e = match open() {
@@ -721,7 +726,7 @@ mod tests {
         for (n, secs) in [("a", 1.0), ("b", 8.0)] {
             let p = dir.join(format!("{n}.flac"));
             assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("sine=300:d={secs}")]).arg(&p).status().unwrap().success());
-            e.add(&p).unwrap();
+            e.add(&p, None).unwrap();
         }
         let ids: Vec<u32> = e.lock().tracks.iter().map(|t| t.id).collect();
         e.set_watts(3.0);

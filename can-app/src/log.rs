@@ -23,7 +23,20 @@ pub fn start() -> Option<PathBuf> {
     Some(path)
 }
 
+#[cfg(target_os = "android")]
+fn system(text: &str) {
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(level: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    }
+    if let Ok(t) = std::ffi::CString::new(text) {
+        unsafe { __android_log_write(4, c"TalonAmp".as_ptr(), t.as_ptr()) };
+    }
+}
+
 pub fn write(text: &str) {
+    #[cfg(target_os = "android")]
+    system(text);
     if let Some(f) = FILE.get() {
         let mut t: libc::tm = unsafe { std::mem::zeroed() };
         unsafe { libc::localtime_r(&libc::time(std::ptr::null_mut()), &mut t) };

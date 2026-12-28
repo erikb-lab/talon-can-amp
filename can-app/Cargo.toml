@@ -3,13 +3,28 @@ name = "talon-amp"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 libc = "0.2.192"
-pipewire = "0.10.1"
-rfd = "0.18.0"
 serde_json = "1.0.157"
 symphonia = { version = "0.6.1", features = ["mp3", "aac", "isomp4", "flac", "vorbis", "ogg", "wav", "pcm", "alac", "mkv"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+pipewire = "0.10.1"
+rfd = "0.18.0"
+
+# The phone has no SocketCAN, so there the app drives the adapter itself.
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "android-native-activity"] }
+jni = "0.21"
+nusb = "0.2"
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+
+[dev-dependencies]
+nusb = "0.2"
 
 [profile.dev]
 opt-level = 1

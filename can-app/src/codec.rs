@@ -8,6 +8,7 @@ const SHIFTS: u32 = 10;
 pub struct Codec {
     p1: i32,
     p2: i32,
+    last: (usize, u32),
 }
 
 impl Codec {
@@ -15,6 +16,7 @@ impl Codec {
         (self.p1 * K[p].0 + self.p2 * K[p].1) >> 6
     }
 
+    #[cfg(test)]
     fn step(&mut self, p: usize, shift: u32, r: i32) -> i32 {
         let v = (self.predict(p) + (r << shift)).clamp(-32768, 32767);
         self.p2 = self.p1;
@@ -22,30 +24,42 @@ impl Codec {
         v
     }
 
-    /// Tries every predictor and step size, and keeps the one closest to the sound.
+    /// The error of one variant, or None as soon as it is `limit` or more.
+    fn attempt(&self, input: &[i16; SAMPLES], p: usize, s: u32, limit: i64) -> Option<(i64, Codec, [u8; 8])> {
+        let (mut c, mut f, mut e) = (*self, [0u8; 8], 0i64);
+        f[0] = p as u8 * 16 + s as u8;
+        let round = if s > 0 { 1 << (s - 1) } else { 0 };
+        for (i, &x) in input.iter().enumerate() {
+            let guess = c.predict(p);
+            let r = ((x as i32 - guess + round) >> s).clamp(-128, 127);
+            f[i + 1] = r as i8 as u8;
+            let v = (guess + (r << s)).clamp(-32768, 32767);
+            (c.p2, c.p1) = (c.p1, v);
+            let d = (x as i32 - v) as i64;
+            e += d * d;
+            if e >= limit {
+                return None;
+            }
+        }
+        Some((e, c, f))
+    }
+
+    /// Tries every predictor and step size, and keeps the one closest to the sound. Sound changes
+    /// slowly, so the last winner sets a limit that most others exceed at once.
     pub fn encode(&mut self, input: &[i16; SAMPLES]) -> [u8; 8] {
-        let (mut best, mut best_c, mut out) = (i64::MAX, *self, [0u8; 8]);
+        let (p, s) = self.last;
+        let mut best = self.attempt(input, p, s, i64::MAX).unwrap();
+        best.0 += 1; // so that of equals the first in line still wins, as in encoder.c
         for p in 0..K.len() {
             for s in 0..SHIFTS {
-                let (mut c, mut f, mut e) = (*self, [0u8; 8], 0i64);
-                f[0] = (p as u32) as u8 * 16 + s as u8;
-                for (i, &x) in input.iter().enumerate() {
-                    let round = if s > 0 { 1 << (s - 1) } else { 0 };
-                    let r = ((x as i32 - c.predict(p) + round) >> s).clamp(-128, 127);
-                    f[i + 1] = r as i8 as u8;
-                    let d = (x as i32 - c.step(p, s, r)) as i64;
-                    e += d * d;
-                    if e >= best {
-                        break;
-                    }
-                }
-                if e < best {
-                    (best, best_c, out) = (e, c, f);
+                if let Some(b) = self.attempt(input, p, s, best.0) {
+                    best = b;
                 }
             }
         }
-        *self = best_c;
-        out
+        *self = best.1;
+        self.last = ((best.2[0] >> 4) as usize, (best.2[0] & 15) as u32);
+        best.2
     }
 
     #[cfg(test)]

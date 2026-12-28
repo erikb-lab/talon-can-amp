@@ -48,7 +48,7 @@ measured with audio equipment.
 | [icsp-programmer](icsp-programmer/README.md) | An ESP32-C3 as programmer, used once with the case open |
 | [can-loader](can-loader/README.md) | Bootloader: replaces programs over CAN, survives power cuts and broken programs |
 | [can-audio](can-audio/README.md) | The amplifier, and a command line player |
-| [can-app](can-app/README.md) | **Talon Amp**, the player: a desktop app in Rust that also updates the amplifier |
+| [can-app](can-app/README.md) | **Talon Amp**, the player: one Rust app for Linux and Android that also updates the amplifier |
 | [PINS.md](PINS.md) | What each pin does, and how it was found |
 
 ## You need
@@ -75,6 +75,7 @@ measured with audio equipment.
 7. `can-audio/canplay.py info` makes no sound. Then `can-audio/canplay.py tone 200 --watts 0.1`.
 8. In `can-app`: `cargo build --release && ./target/release/talon-amp --install`. Add `--demo` instead of
    `--install` to try it without any hardware.
+   For a phone: `./android/build.sh --install`, see [can-app](can-app/README.md#android).
 
 ## Thanks
 

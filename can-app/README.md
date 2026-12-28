@@ -1,7 +1,8 @@
 # Talon Amp, the app
 
 One program, written in Rust: window, sound decoding, compression, CAN and updating the Talon.
-No web server and no Python.
+No web server and no Python. The same app runs on Linux and on Android: plug the CAN adapter into
+whichever you like, neither needs the other.
 
 ```bash
 cargo build --release && ./target/release/talon-amp --install
@@ -28,6 +29,26 @@ cargo build --release && ./target/release/talon-amp --install
 - `--demo` runs without a Talon and without sound.
 
 More loudness and more bass also mean more heat in the speaker, at the same watts on the slider.
+
+## Android
+
+Android 10 or later, a phone with USB host (OTG), and a gs_usb adapter (canable, candleLight).
+
+```bash
+rustup target add aarch64-linux-android
+./android/build.sh --install
+```
+
+- The app drives the adapter itself (`src/usb.rs`); Android asks once whether it may.
+- **This phone** plays what other apps play, after Android asks. The phone still plays it too, so turn
+  its own volume down. Apps can forbid it, and Spotify does.
+- Music goes on with the screen off; the notification has a Stop button. Swiping the app away stops it.
+- Sliders follow the finger's movement instead of jumping to it, so a stray touch does not turn it up.
+- Android's own decoders read what the built-in ones cannot, such as opus.
+
+What differs between systems is in `src/platform`, `src/usb.rs` and `android/`; all else is shared.
+
+## Tests
 
 `cargo test` needs gcc, ffmpeg, python3 and PipeWire. It compares the compression with
 `can-audio/encoder.c` and the update image with `can-loader/canload.py`, byte for byte.

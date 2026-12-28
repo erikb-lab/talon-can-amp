@@ -1,6 +1,7 @@
 //! The window, in the style of Material 3 Expressive. Everything is painted here; no web page.
 use crate::can::State;
 use crate::engine::*;
+use crate::platform::{self, Picked};
 use crate::tune::{BANDS, HIGH, LOW, MOST_DB};
 use eframe::egui::{epaint::{Mesh, text::VariationCoords}, text::{LayoutJob, TextWrapping}, *};
 use std::path::PathBuf;
@@ -209,9 +210,9 @@ struct App {
     level: f32,
 }
 
-pub fn run(engine: Engine, demo: bool, files: Vec<PathBuf>) -> eframe::Result {
-    let window = ViewportBuilder::default().with_title("Talon Amp").with_app_id("talon-amp").with_inner_size([1180.0, 800.0]).with_min_inner_size([420.0, 480.0]);
-    let options = eframe::NativeOptions { viewport: window, ..Default::default() };
+pub fn run(engine: Engine, demo: bool, files: Vec<PathBuf>, options: eframe::NativeOptions) -> eframe::Result {
+    let window = ViewportBuilder::default().with_title("Talon Amp").with_app_id("talon-amp").with_inner_size([1180.0, 800.0]).with_min_inner_size([340.0, 480.0]);
+    let options = eframe::NativeOptions { viewport: window, ..options };
     eframe::run_native(
         "talon-amp",
         options,
@@ -239,37 +240,27 @@ pub fn run(engine: Engine, demo: bool, files: Vec<PathBuf>) -> eframe::Result {
 
 impl App {
     fn add(&self, files: Vec<PathBuf>, ctx: &Context) {
-        if files.is_empty() {
-            return;
-        }
-        let (engine, adding, ctx) = (self.engine.clone(), self.adding.clone(), ctx.clone());
-        adding.fetch_add(files.len(), Relaxed);
-        std::thread::spawn(move || {
-            for f in files {
-                if let Err(e) = engine.add(&f) {
-                    engine.complain(e);
-                }
-                adding.fetch_sub(1, Relaxed);
-                ctx.request_repaint();
-            }
-        });
+        let add = self.adder(ctx);
+        std::thread::spawn(move || add(files.into_iter().map(|f| (f, None)).collect()));
     }
 
     fn pick(&self, ctx: &Context) {
+        platform::pick(self.adder(ctx));
+    }
+
+    fn adder(&self, ctx: &Context) -> impl FnOnce(Picked) + Send + 'static {
         let (engine, adding, ctx) = (self.engine.clone(), self.adding.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let kinds = ["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wma", "aiff", "mka", "mp4", "mkv", "webm", "mov"];
-            let files = rfd::FileDialog::new().set_title("Add music").add_filter("Sound and video", &kinds).add_filter("All files", &["*"]).pick_files();
-            for f in files.unwrap_or_default() {
-                adding.fetch_add(1, Relaxed);
+        move |files| {
+            adding.fetch_add(files.len(), Relaxed);
+            for (f, name) in files {
                 ctx.request_repaint();
-                if let Err(e) = engine.add(&f) {
+                if let Err(e) = engine.add(&f, name.as_deref()) {
                     engine.complain(e);
                 }
                 adding.fetch_sub(1, Relaxed);
             }
             ctx.request_repaint();
-        });
+        }
     }
 
     fn mine(&self, s: &Shared) -> bool {
@@ -282,7 +273,7 @@ impl App {
         match self.view {
             View::Files if on => self.engine.pause(),
             _ if on => self.engine.stop(),
-            View::Pc => self.engine.play(What::Live, 0.0),
+            View::Pc => platform::go_live(&self.engine),
             View::Tone => self.engine.play(What::Tone(self.tone), 0.0),
             View::Files => match (s.mode, s.track()) {
                 (Mode::Paused, Some(t)) => self.engine.play(What::Song(t.id), s.pos),
@@ -372,11 +363,33 @@ fn choice(ui: &mut Ui, name: &str, at: Pos2, height: f32, size: f32, room: f32, 
     (hit, x - at.x)
 }
 
+/// While a finger drags: the value it started from, plus how far the finger went. So a stray touch,
+/// or one meant for scrolling, does not make the volume jump. None with a mouse.
+fn finger(ui: &Ui, r: &Response, value: f32, moved: f32) -> Option<f32> {
+    let id = r.id.with("finger");
+    if r.drag_started() && ui.input(|i| i.any_touches()) {
+        ui.data_mut(|d| d.insert_temp(id, value));
+    }
+    let from: f32 = ui.data(|d| d.get_temp(id))?;
+    let now = from + if r.dragged() { moved } else { 0.0 };
+    ui.data_mut(|d| {
+        if r.dragged() {
+            d.insert_temp(id, now);
+        } else {
+            d.remove_temp::<f32>(id);
+        }
+    });
+    Some(now)
+}
+
 /// The thick slider with a thin handle. Returns the new place while it is moved, and whether it was let go.
 fn slider(ui: &mut Ui, id: Id, rect: Rect, part: f32, clean: f32, ink: Color32, warn: Color32, label: &str, text: &str) -> (Option<f32>, bool) {
     let mut r = ui.interact(rect, id, Sense::click_and_drag());
     let mut new = None;
-    if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked() || r.is_pointer_button_down_on()) {
+    let touch = ui.input(|i| i.any_touches()) || cfg!(target_os = "android");
+    if let Some(v) = finger(ui, &r, part, r.drag_delta().x / rect.width()) {
+        new = Some(v.clamp(0.0, 1.0));
+    } else if let Some(p) = r.interact_pointer_pos().filter(|_| !touch && (r.dragged() || r.clicked() || r.is_pointer_button_down_on())) {
         new = Some(((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
     }
     let mut done = r.drag_stopped() || r.clicked();
@@ -447,6 +460,10 @@ impl eframe::App for App {
 
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0, c.surface);
+        // Clear of the clock, the camera and the gesture bar
+        let [l, t, r, b] = platform::covered().map(|v| v / ctx.pixels_per_point());
+        let all = Rect::from_min_max(all.min + vec2(l, t), all.max - vec2(r, b));
+        let ui = &mut ui.new_child(UiBuilder::new().max_rect(all));
         let wide = all.width() >= 900.0 && all.height() >= 600.0;
         if wide {
             let r = all.shrink(20.0);
@@ -462,7 +479,7 @@ impl eframe::App for App {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let r = Rect::from_min_size(ui.max_rect().min + vec2(12.0, 12.0), vec2(all.width() - 24.0, 0.0));
                 let mut y = self.header(ui, c, &mut s, r);
-                for (part, h) in [(0, 520.0), (1, 262.0), (2, if self.tuning { 640.0 } else { 460.0 })] {
+                for (part, h) in [(0, 590.0), (1, 330.0), (2, if self.tuning { 640.0 } else { 460.0 })] {
                     let card = Rect::from_min_size(pos2(r.left(), y + 12.0), vec2(r.width(), h));
                     match part {
                         0 => self.hero(ui, c, &s, card),
@@ -552,11 +569,14 @@ impl App {
             }
         }
 
-        let left = if narrow { r.right() - 238.0 } else { r.left() + 176.0 };
-        let w = line(ui, pos2(left, mid), Align2::LEFT_CENTER, "Up to", heavy(15.0), c.dim, 60.0);
+        let short = r.width() < 405.0;
+        let left = if short { r.right() - 162.0 } else if narrow { r.right() - 238.0 } else { r.left() + 176.0 };
+        let w = if short { 0.0 } else { line(ui, pos2(left, mid), Align2::LEFT_CENTER, "Up to", heavy(15.0), c.dim, 60.0) };
         let items = [("10", 10.0), ("15", 15.0), ("18", 18.0)].map(|(name, k)| (name, None, s.khz == k));
         let (hit, w2) = choice(ui, "khz", pos2(left + w + 8.0, r.top() + 2.0), H - 4.0, 15.0, 170.0, &items, (c.high, c.on), (c.third, c.on_third), s.size != Size::Sub);
-        line(ui, pos2(left + w + w2 + 10.0, mid), Align2::LEFT_CENTER, "kHz", heavy(15.0), c.dim, 60.0);
+        if !short {
+            line(ui, pos2(left + w + w2 + 10.0, mid), Align2::LEFT_CENTER, "kHz", heavy(15.0), c.dim, 60.0);
+        }
         if let Some(i) = hit {
             self.engine.set_khz([10.0, 15.0, 18.0][i]);
         }
@@ -567,7 +587,7 @@ impl App {
         ui.painter().rect_filled(r, 48, c.hero);
         let i = r.shrink2(vec2((r.width() * 0.05).clamp(20.0, 40.0), 26.0));
         let soft = c.hero.lerp_to_gamma(c.on_hero, 0.13);
-        let items = [("Files", Some(Icon::Note), self.view == View::Files), ("This PC", Some(Icon::Screen), self.view == View::Pc), ("Tone", Some(Icon::Wave), self.view == View::Tone)];
+        let items = [("Files", Some(Icon::Note), self.view == View::Files), (platform::LIVE, Some(Icon::Screen), self.view == View::Pc), ("Tone", Some(Icon::Wave), self.view == View::Tone)];
         if let (Some(n), _) = choice(ui, "view", i.min, 52.0, 16.0, i.width(), &items, (soft, c.on_hero), (c.on_hero, c.hero), true) {
             self.view = [View::Files, View::Pc, View::Tone][n];
         }
@@ -575,7 +595,7 @@ impl App {
         let track = s.track().cloned();
         let on = s.mode == Mode::Playing && self.mine(s);
         let (title, note) = match self.view {
-            View::Pc => (if on { "Live from this PC".to_string() } else { "Send it any sound".into() }, format!("Choose “Talon Amp{}” as the output of an app or the whole PC. About 0.2 s behind the picture.", if self.demo { " (demo)" } else { "" })),
+            View::Pc => (if on { platform::LIVE_ON.to_string() } else { "Send it any sound".into() }, platform::live_note(self.demo)),
             View::Tone => (match s.what { Some(What::Tone(hz)) if on => format!("{hz} Hz"), _ => "Test tone".into() }, "Five seconds, at the volume below".into()),
             View::Files => match track.as_ref().or(s.tracks.first()) {
                 Some(t) => (t.title.clone(), if !t.artist.is_empty() { t.artist.clone() } else if s.mode == Mode::Paused { "Paused".into() } else if track.is_some() { "Now playing".into() } else { "Ready".into() }),
@@ -743,7 +763,9 @@ impl App {
         ui.painter().galley(pos2(i.right() - g.size().x, i.top() + 30.0 - g.size().y / 2.0), g, c.on_second);
 
         let bottom = 46.0;
-        let bar = Rect::from_min_max(pos2(i.left(), i.top() + 68.0), pos2(i.right(), i.bottom() - bottom - 12.0));
+        let two = i.width() < 520.0; // the check in a row of its own
+        let foot = if two { 2.0 * bottom + 10.0 } else { bottom };
+        let bar = Rect::from_min_max(pos2(i.left(), i.top() + 68.0), pos2(i.right(), i.bottom() - foot - 12.0));
         if let (Some(p), _) = slider(ui, Id::unique("volume"), bar, to_part(s.watts, span), clean.map_or(1.0, |w| to_part(w, span)), c.on_second, c.third, "Volume", &watts(s.watts)) {
             self.engine.set_watts(from_part(p, span));
         }
@@ -755,16 +777,16 @@ impl App {
             Speaker::None => "No speaker found".into(),
             Speaker::Unknown => "Check speaker".into(),
         };
-        let cw = galley(ui, &label, heavy(15.0), c.on_third, 200.0, 1).size().x + 34.0;
-        let y = i.bottom() - bottom;
+        let cw = if two { i.width() } else { galley(ui, &label, heavy(15.0), c.on_third, 200.0, 1).size().x + 34.0 };
+        let y = i.bottom() - foot;
         let soft = c.second.lerp_to_gamma(c.on_second, 0.13);
         let names = if i.width() > 640.0 { ["Small, 5 W", "Medium, 20 W", "Big, 60 W", "Full range", "Sub"] } else { ["Small", "Medium", "Big", "Full", "Sub"] };
         let items: Vec<_> = Size::ALL.iter().zip(names).map(|(z, n)| (n, None, *z == s.size)).collect();
-        if let (Some(n), _) = choice(ui, "size", pos2(i.left(), y), bottom, 15.0, i.width() - cw - 16.0, &items, (soft, c.on_second), (c.on_second, c.second), true) {
+        if let (Some(n), _) = choice(ui, "size", pos2(i.left(), y), bottom, 15.0, if two { i.width() } else { i.width() - cw - 16.0 }, &items, (soft, c.on_second), (c.on_second, c.second), true) {
             self.engine.set_size(Size::ALL[n]);
         }
         let enabled = s.mode == Mode::Checking || s.talon().is_some() && matches!(s.mode, Mode::Idle | Mode::Paused);
-        let b = Button { id: Id::unique("check"), rect: Rect::from_min_max(pos2(i.right() - cw, y), i.max), fill: c.third, ink: c.on_third, radius: bottom / 2.0, label: &label, icon: None, size: 15.0, enabled };
+        let b = Button { id: Id::unique("check"), rect: Rect::from_min_max(pos2(i.right() - cw, i.bottom() - bottom), i.max), fill: c.third, ink: c.on_third, radius: bottom / 2.0, label: &label, icon: None, size: 15.0, enabled };
         if b.show(ui) {
             if s.mode == Mode::Checking { self.engine.stop() } else { self.engine.check() }
         }
@@ -909,8 +931,10 @@ impl App {
             let name = if BANDS[i] >= 1000.0 { format!("{}k", BANDS[i] / 1000.0) } else { format!("{}", BANDS[i] as u32) };
             if b.double_clicked() {
                 (t.bands[i], done) = (0.0, true);
-            } else if let Some(at) = b.interact_pointer_pos().filter(|_| b.dragged()) {
-                let db = (plot.center().y - at.y) / (plot.height() / 2.0) * 15.0;
+            } else if let Some(db) = finger(ui, &b, t.bands[i], -b.drag_delta().y / (plot.height() / 2.0) * 15.0).or_else(|| {
+                let at = b.interact_pointer_pos().filter(|_| b.dragged() && !cfg!(target_os = "android"))?;
+                Some((plot.center().y - at.y) / (plot.height() / 2.0) * 15.0)
+            }) {
                 t.bands[i] = ((db * 2.0).round() / 2.0).clamp(-MOST_DB, MOST_DB);
             }
             if b.has_focus() {

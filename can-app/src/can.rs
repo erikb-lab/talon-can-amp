@@ -1,6 +1,8 @@
 //! SocketCAN, the amp's status reports, and a simulated Talon for --demo.
 use crate::codec::SAMPLES;
+#[cfg(not(target_os = "android"))]
 use std::io::Error as Io;
+#[cfg(not(target_os = "android"))]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -91,10 +93,12 @@ impl Status {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub struct Can {
     fd: libc::c_int,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Can {
     /// Switches the adapter on first if it is there but down: that is how it comes back after replugging.
     pub fn open(channel: &str) -> Res<Can> {
@@ -146,12 +150,14 @@ impl Can {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Drop for Can {
     fn drop(&mut self) {
         unsafe { libc::close(self.fd) };
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Bus for Can {
     fn send(&mut self, id: u32, data: &[u8], wait: bool) -> Res<()> {
         let mut f: libc::can_frame = unsafe { std::mem::zeroed() };

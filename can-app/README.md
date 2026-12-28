@@ -34,6 +34,12 @@ More loudness and more bass also mean more heat in the speaker, at the same watt
 
 Android 10 or later, a phone with USB host (OTG), and a gs_usb adapter (canable, candleLight).
 
+**[Download talon-amp.apk](https://github.com/erikb-lab/talon-can-amp/releases/latest/download/talon-amp.apk)**
+for 64-bit ARM phones and open it on the phone; Android asks whether that source may install apps.
+The Talon needs the loader from this project first.
+
+Or build it:
+
 ```bash
 rustup target add aarch64-linux-android
 ./android/build.sh --install

@@ -75,7 +75,8 @@ measured with audio equipment.
 7. `can-audio/canplay.py info` makes no sound. Then `can-audio/canplay.py tone 200 --watts 0.1`.
 8. In `can-app`: `cargo build --release && ./target/release/talon-amp --install`. Add `--demo` instead of
    `--install` to try it without any hardware.
-   For a phone: `./android/build.sh --install`, see [can-app](can-app/README.md#android).
+   For a phone: [download the app](https://github.com/erikb-lab/talon-can-amp/releases/latest), or build it: see
+   [can-app](can-app/README.md#android).
 
 ## Thanks
 

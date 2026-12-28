@@ -12,7 +12,10 @@ BIN=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin)
 OUT=../target/android; mkdir -p "$OUT"/{classes,apk/lib/arm64-v8a}
 
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/aarch64-linux-android29-clang
-cargo build --release --lib --target aarch64-linux-android
+# Keeps the folder names of this PC out of the app.
+ROOT=$(realpath ..); CRATES=${CARGO_HOME:-$HOME/.cargo}
+CARGO_ENCODED_RUSTFLAGS=$(printf -- '--remap-path-prefix=%s=\x1f--remap-path-prefix=%s=cargo' "$ROOT/" "$CRATES") \
+  cargo build --release --lib --target aarch64-linux-android
 cp ../target/aarch64-linux-android/release/libtalon_amp.so "$OUT/apk/lib/arm64-v8a/"
 
 "$TOOLS/aapt2" compile --dir res -o "$OUT/res.zip"

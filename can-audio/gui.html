@@ -86,8 +86,8 @@ h1 { font-size: 30px; font-weight: 900; letter-spacing: -.03em; margin-right: au
 .tones button[aria-pressed=true] { border-radius: 16px; background: var(--on-hero); color: var(--hero); }
 
 .spk { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; margin-top: 14px; }
-.spk button { height: 48px; padding: 0 18px; border-radius: 10px; font-weight: 800; background: color-mix(in srgb, var(--on-second) 12%, transparent); transition: border-radius .4s var(--spring), padding .4s var(--spring); }
-.spk button[aria-pressed=true] { border-radius: 24px; padding: 0 24px; background: var(--on-second); color: var(--second); }
+.spk button { height: 48px; padding: 0 14px; font-size: 15px; border-radius: 10px; font-weight: 800; background: color-mix(in srgb, var(--on-second) 12%, transparent); transition: border-radius .4s var(--spring), padding .4s var(--spring); }
+.spk button[aria-pressed=true] { border-radius: 24px; padding: 0 18px; background: var(--on-second); color: var(--second); }
 .spk .check { margin-left: auto; border-radius: 24px; background: var(--third); color: var(--on-third); }
 .spk .check:disabled { opacity: .5; cursor: default; }
 
@@ -189,7 +189,7 @@ body.drop aside { outline: 6px dashed var(--primary); outline-offset: -12px; }
   <div class="slider"><div class="on"></div><div class="off"></div><div class="limit" hidden></div><div class="bar"></div>
     <input class="over" id="vol" type="range" min="0" max="1000" step="1" aria-label="Volume in watts"><div class="ring"></div></div>
   <div class="spk" role="group" aria-label="Speaker size">
-    <button data-size="small">Small, 5 W</button><button data-size="medium">Medium, 20 W</button><button data-size="big">Big, 60 W</button><button data-size="sub">Sub</button>
+    <button data-size="small">Small, 5 W</button><button data-size="medium">Medium, 20 W</button><button data-size="big">Big, 60 W</button><button data-size="full">Full range</button><button data-size="sub">Sub</button>
     <button class="check" id="check">Check speaker</button></div>
 </section>
 
@@ -207,7 +207,7 @@ const still = matchMedia("(prefers-reduced-motion: reduce)");
 const PLAY = "M7 3.500v17a1.2 1.2 0 0 0 1.9 1l12-8.500a1.2 1.2 0 0 0 0-2l-12-8.500A1.2 1.2 0 0 0 7 3.500z";
 const PAUSE = "M5.5 3h3A1.5 1.5 0 0 1 10 4.500v15A1.5 1.5 0 0 1 8.5 21h-3A1.5 1.5 0 0 1 4 19.500v-15A1.5 1.5 0 0 1 5.5 3zM15.5 3h3A1.5 1.5 0 0 1 20 4.500v15a1.5 1.5 0 0 1-1.5 1.500h-3A1.5 1.5 0 0 1 14 19.500v-15A1.5 1.5 0 0 1 15.5 3z";
 const STOP = "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z";
-const TONES = {full: [100, 200, 440, 1000], sub: [25, 40, 60, 100]};
+const TONES = {full: [100, 200, 440, 1000], sub: [25, 40, 60, 100], deep: [25, 100, 1000, 10000]};
 const sub = () => S && S.size === "sub";
 let S = null, view = "play", tone = 200, volHeld = 0, seekHeld = false, lastError = null, listKey = "", snackTimer;
 
@@ -242,6 +242,7 @@ function drawVolume(v) {
   limit.hidden = !over;
   if (over) limit.style.width = `${Math.min(100, 100 - toPos(Math.max(S.clean, S.min)) / 10)}%`;
   $("hint").textContent = over ? toWatts(v) > S.clean ? `Distorts above ${nice(S.clean)} W on this supply` : `Clean up to ${nice(S.clean)} W on this supply` : "";
+  if (S.size === "full") $("hint").textContent = `Deep bass included. ${$("hint").textContent}`;
   if (S.size === "sub") $("hint").textContent = `${S.ohms ? "" : "Not checked, assuming 2 Ω. "}Only 20 to 120 Hz. ${$("hint").textContent}`;
 }
 let volSent = 0, volTimer;
@@ -334,7 +335,7 @@ function render() {
   document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === view));
   document.querySelectorAll("[data-hz]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.hz === tone));
   document.querySelectorAll("[data-khz]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.khz === S.khz));
-  const set = sub() ? "sub" : "full";
+  const set = sub() ? "sub" : S.size === "full" ? "deep" : "full";
   if (!TONES[set].includes(tone)) tone = TONES[set][1];
   document.querySelectorAll("[data-set]").forEach(b => { b.hidden = b.dataset.set !== set; });
   document.querySelectorAll("[data-khz]").forEach(b => { b.disabled = sub(); });

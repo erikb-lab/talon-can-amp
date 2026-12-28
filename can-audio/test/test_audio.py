@@ -147,6 +147,17 @@ db = 10 * np.log10(power / power[8:16].mean())             # 5 Hz steps, relativ
 assert -4 < db[5:8].mean() and -9 < db[22:27].mean() < -3 and db[80:400].max() < -30, (db[5:8].mean(), db[22:27].mean(), db[80:400].max())
 print(f"ok sub: 25-40 Hz {db[5:8].mean():+.0f} dB, 120 Hz {db[22:27].mean():+.0f} dB, above 400 Hz below {db[80:400].max():+.0f} dB")
 
+low = {}
+for full in (False, True):
+    read, close = p.open_source("play", wav, full=full)
+    x = np.frombuffer(read(RATE * 6), "<i2").astype(float); close()
+    power = (np.abs(np.fft.rfft(x[: len(x) // n * n].reshape(-1, n) * np.hanning(n))) ** 2).mean(0)
+    db = 10 * np.log10(power / power[100:1000].mean())
+    low[full] = db[4:6].mean()                              # 20-25 Hz
+    assert abs(db[2000:3500].mean()) < 1                    # 10-17.5 kHz
+assert low[True] > -3 and low[False] < -7, low
+print(f"ok full range: 20-25 Hz {low[True]:+.0f} dB, against {low[False]:+.0f} dB normally")
+
 
 class Talon:
     """Bus with a simulated Talon: its clock, its buffer, its status frames."""

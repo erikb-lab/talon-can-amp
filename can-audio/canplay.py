@@ -8,6 +8,7 @@
   canplay.py check                rough speaker resistance, 3 s, almost silent
 
   --sub        for a subwoofer: only 20 to 120 Hz, more current allowed
+  --full       everything: do not cut the bass below 40 Hz
   --khz K      highest pitch to send, default and at most 18
   --ohms R     speaker resistance, default 6; see check
   --watts W    peak power into that, default 0.1. The Talon itself stops at 60.
@@ -240,7 +241,7 @@ class Sink:
             pass                            # already gone
 
 
-def open_source(kind, what=None, seconds=None, start=0.0, khz=KHZ, sub=False):
+def open_source(kind, what=None, seconds=None, start=0.0, khz=KHZ, sub=False, full=False):
     """Returns (read, close) for Player.play. kind: play (a file), live (a sink's monitor) or tone."""
     if kind == "tone":
         hz, total = float(what), int((seconds or 5) * RATE)
@@ -258,7 +259,8 @@ def open_source(kind, what=None, seconds=None, start=0.0, khz=KHZ, sub=False):
            else ["-f", "pulse", "-fragment_size", "1024", "-i", what])
     limit = ["-t", str(seconds)] if seconds else []
     low, high = SUB_HZ
-    band = f"highpass=f={low},lowpass=f={high},lowpass=f={high}" if sub else "highpass=f=40"
+    band = f"highpass=f={low},lowpass=f={high},lowpass=f={high}" if sub else \
+        "highpass=f=10" if full else "highpass=f=40"      # 10 Hz only removes what is not sound
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", *src, *limit, "-vn", "-ac", "1", "-ar", str(RATE),
                              "-af", f"{band},aresample={RATE}:filter_size=128:cutoff={khz * 2000 / RATE}", "-f", "s16le", "-"], stdout=subprocess.PIPE)
     proc.stdout.peek(1)                     # wait for the first sound, so the amp does not run dry
@@ -277,7 +279,9 @@ def main():
     ap.add_argument("action", choices=["play", "live", "tone", "info", "check"])
     ap.add_argument("what", nargs="?")
     ap.add_argument("--watts", type=float, default=0.1)
-    ap.add_argument("--sub", action="store_true")
+    bass = ap.add_mutually_exclusive_group()
+    bass.add_argument("--sub", action="store_true")
+    bass.add_argument("--full", action="store_true")
     ap.add_argument("--ohms", type=float, default=OHMS)
     ap.add_argument("--khz", type=float, default=KHZ)
     ap.add_argument("--channel", default="can0")
@@ -310,7 +314,7 @@ def main():
             sink = Sink()
             args.what = sink.monitor
             print('choose "Talon Amp" as the output, Ctrl+C to stop')
-        read, close = open_source(args.action, args.what, args.seconds, khz=args.khz, sub=args.sub)
+        read, close = open_source(args.action, args.what, args.seconds, khz=args.khz, sub=args.sub, full=args.full)
 
         shown = [0.0]
 

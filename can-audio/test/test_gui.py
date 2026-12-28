@@ -75,6 +75,13 @@ try:
     call("POST", "/api/size?size=small")                    # never leave 25 Hz on a small speaker
     until("sub tone stops", lambda s: s["mode"] == "idle", 2)
     call("POST", "/api/volume?watts=2")
+    call("POST", "/api/volume?watts=4"); call("POST", "/api/size?size=full")
+    s = snap()
+    assert s["watts"] == 0.1 and s["max"] == 60
+    assert call("POST", "/api/tone?hz=25")[0] == 200 and call("POST", "/api/tone?hz=10000")[0] == 200
+    call("POST", "/api/size?size=small"); until("full range tone stops", lambda s: s["mode"] == "idle", 2)
+    call("POST", "/api/volume?watts=2")
+    print("ok full range: starts at 0.1 W, all tones")
     print("ok sub mode: starts at 0.1 W, deep tones only there")
     print("ok volume stays within the speaker size")
 

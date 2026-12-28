@@ -35,6 +35,9 @@ drives the window's server with a simulated controller.
 - "Check speaker" (`canplay.py check`) measures its resistance in about 3 s, almost silently, so
   that the watts are roughly right for that speaker. It notices when nothing is connected. It
   cannot know how much power a speaker survives.
+- The three sizes cut the bass below 40 Hz. **Full range** (`--full`) keeps everything down to
+  20 Hz, for speakers that can take it; it starts at 0.1 W. Deep bass moves the cone far: back
+  off if it knocks or clacks.
 - **Sub** plays only 20 to 120 Hz and starts at 0.1 W. The current trip goes from about 8 A to
   about 15 A (+-15 %), meant to stay below a battery pack that cuts off at 20 A. Until you run
   the check it assumes 2 ohm. A 3S LiPo gives about 33 W into 2 ohm. On the command line: `--sub`.

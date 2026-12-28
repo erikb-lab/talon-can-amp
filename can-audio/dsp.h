@@ -1,0 +1,95 @@
+// Sample buffer, volume and PWM maths of the amp. No hardware access, so test/ can run it
+// on a PC. push() is called from the main loop, step() from the 40 kHz interrupt.
+#pragma once
+#include "codec.h"
+
+#define SAMPLE_RATE  40000u         // two per PWM period, one for each half
+#define HALF         3000           // PWM counts for 100 % duty (20 kHz, centre aligned)
+#define MAX_D        2760           // 92 %: the low sides must switch on to recharge the bootstraps
+#define DEAD_TICKS   60             // 0.5 us
+#define COMP_ZONE    16
+
+// The volume limit. 60 W sine into 6 ohm = 26.8 V peak, for a
+// speaker rated 80 W. Enforced here whatever the PC asks.
+#define MAX_PEAK_MV  26833u
+
+#define BUF_FRAMES   1024u          // power of two, 179 ms
+#define START_FILL   570u           // start after 100 ms
+
+static uint8_t ring[BUF_FRAMES][8];                 // still compressed
+static volatile uint16_t head, tail;                // head: next write, tail: being read
+static uint8_t at;                                  // next byte of the frame, 0: take a new one
+static struct codec decoder;
+static volatile uint8_t flowing;                    // 0 until START_FILL is reached
+static volatile uint16_t underruns, dry;            // dry: periods in a row without data
+static volatile uint16_t gain, gain_target;         // PWM counts at full scale x 16
+static int16_t held;
+static int32_t err;
+
+static uint16_t fill(void) { return (uint16_t)(head - tail) & (BUF_FRAMES - 1); }
+
+static void dsp_reset(void) {
+    head = tail = 0;
+    at = 0;
+    decoder.p1 = decoder.p2 = 0;
+    flowing = 0;
+    underruns = dry = 0;
+    gain = gain_target = 0;
+    held = 0;
+    err = 0;
+}
+
+static void push(const uint8_t *frame) {
+    uint16_t next = (head + 1) & (BUF_FRAMES - 1);
+    if (next == tail) return;                       // full: drop
+    for (uint8_t i = 0; i < 8; i++) ring[head][i] = frame[i];
+    head = next;
+}
+
+// Peak output in mV and supply in mV to gain. Same loudness on any supply, up to clipping.
+static uint16_t gain_for(uint16_t peak_mv, uint16_t supply_mv) {
+    if (peak_mv > MAX_PEAK_MV) peak_mv = MAX_PEAK_MV;
+    if (supply_mv < 5000) return 0;
+    uint32_t counts16 = (uint32_t)peak_mv * (HALF / 8) / (supply_mv / 128);     // x 16
+    return counts16 > MAX_D * 16UL ? MAX_D * 16u : (uint16_t)counts16;
+}
+
+#ifdef __XC16__
+#define MUL_SU(a, b) __builtin_mulsu(a, b)
+#else
+#define MUL_SU(a, b) ((int32_t)(int16_t)(a) * (int32_t)(uint16_t)(b))
+#endif
+
+// Half a PWM period: returns the duty difference between the legs, -MAX_D..MAX_D.
+static int16_t step(void) {
+    if (!flowing && fill() >= START_FILL) flowing = 1;
+    if (flowing && tail != head) {
+        const uint8_t *f = ring[tail];
+        held = codec_decode(&decoder, f[0], (int8_t)f[++at]);
+        if (at == FRAME_SAMPLES) {
+            at = 0;
+            tail = (tail + 1) & (BUF_FRAMES - 1);
+        }
+        dry = 0;
+    } else {
+        if (flowing) { flowing = 0; underruns++; }
+        if (dry < 0xFFFF) dry++;
+        held -= held / 128 + (held > 0) - (held < 0);        // glide to silence, no click
+    }
+    // Full range in about 0.14 s
+    if (gain < gain_target) gain = gain_target - gain > 8 ? gain + 8 : gain_target;
+    else if (gain > gain_target) gain = gain - gain_target > 8 ? gain - 8 : gain_target;
+
+    int32_t x = MUL_SU(held, gain);                         // counts x 2^19
+    // Give back what the dead time takes away.
+    if (x > (int32_t)COMP_ZONE << 19) x += (int32_t)DEAD_TICKS << 19;
+    else if (x < -((int32_t)COMP_ZONE << 19)) x -= (int32_t)DEAD_TICKS << 19;
+    else x += (x >> 4) * DEAD_TICKS;
+    // Carry the rounding error into the next half.
+    int32_t y = x + err;
+    int16_t d = (int16_t)((y + (1L << 18)) >> 19);
+    err = y - (int32_t)((uint32_t)(int32_t)d << 19);
+    if (d > MAX_D) d = MAX_D;
+    if (d < -MAX_D) d = -MAX_D;
+    return d;
+}

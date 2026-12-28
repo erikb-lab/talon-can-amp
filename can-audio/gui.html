@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talon Amp</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --surface: light-dark(#fbfaea, #12140a);
+  --container: light-dark(#eeedda, #1e2114);
+  --container-high: light-dark(#e3e2cd, #2b2f1e);
+  --on: light-dark(#1a1c12, #e6e5d2);
+  --on-dim: light-dark(#4b4e3b, #c2c4ab);
+  --primary: light-dark(#4a6300, #c8f135);
+  --on-primary: light-dark(#ffffff, #202c00);
+  --hero: light-dark(#c8f135, #394d00);
+  --on-hero: light-dark(#1b2600, #dcff6b);
+  --second: light-dark(#dcd5ff, #453a78);
+  --on-second: light-dark(#1f1452, #e6dfff);
+  --third: light-dark(#ff8a5c, #ff8a5c);
+  --on-third: #3a0f00;
+  --error: light-dark(#ffdad4, #7d1206);
+  --on-error: light-dark(#410600, #ffdad4);
+  --spring: linear(0, .008, .04 2.2%, .16 4.7%, .62 11.5%, .84 15.5%, 1.01 20%, 1.08 24%, 1.1 28%, 1.09 33%, 1.02 45%, .995 55%, .99 62%, 1);
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body {
+  background: var(--surface); color: var(--on); min-height: 100vh; padding: 20px;
+  font: 500 16px/1.4 "Roboto Flex", Roboto, system-ui, sans-serif;
+  display: grid; gap: 16px; grid-template: "bar bar" auto "hero side" minmax(0, 1fr) "vol side" auto / minmax(0, 1.75fr) minmax(300px, 1fr);
+  max-width: 1500px; margin: auto;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:focus-visible, input:focus-visible + .ring, label:focus-within { outline: 4px solid var(--on); outline-offset: 3px; }
+svg.i { width: 24px; height: 24px; fill: currentColor; flex: none; display: block; }
+
+header { grid-area: bar; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+h1 { font-size: 30px; font-weight: 900; letter-spacing: -.03em; margin-right: auto; }
+.chip { background: var(--container-high); border-radius: 99px; padding: 10px 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chip.ok { background: var(--primary); color: var(--on-primary); }
+.chip.bad { background: var(--error); color: var(--on-error); }
+
+.range { display: flex; align-items: center; gap: 3px; font-weight: 700; }
+.range span { padding: 0 6px; color: var(--on-dim); }
+.range button { height: 42px; min-width: 48px; border-radius: 10px; font-weight: 800; background: var(--container-high); transition: border-radius .4s var(--spring), min-width .4s var(--spring); }
+.range button[aria-pressed=true] { border-radius: 21px; min-width: 60px; background: var(--third); color: var(--on-third); }
+
+.hero { grid-area: hero; background: var(--hero); color: var(--on-hero); border-radius: 56px; padding: 32px 40px;
+  display: flex; flex-direction: column; min-height: 420px; overflow: hidden; }
+.modes { display: flex; gap: 4px; align-self: flex-start; }
+.modes button { height: 56px; padding: 0 26px; font-weight: 800; border-radius: 12px; display: flex; align-items: center; gap: 10px;
+  background: color-mix(in srgb, var(--on-hero) 12%, transparent); transition: border-radius .5s var(--spring), padding .5s var(--spring), background .2s; }
+.modes button:first-child { border-radius: 28px 12px 12px 28px; }
+.modes button:last-child { border-radius: 12px 28px 28px 12px; }
+.modes button[aria-pressed=true] { border-radius: 28px; padding: 0 34px; background: var(--on-hero); color: var(--hero); }
+.stage { flex: 1; min-height: 0; display: flex; align-items: center; gap: 36px; padding: 12px 0; }
+.words { flex: 1; min-width: 0; }
+.title { font-size: clamp(40px, 6.2vw, 96px); font-weight: 900; line-height: .95; letter-spacing: -.03em; overflow-wrap: anywhere; text-wrap: balance;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; padding-bottom: .08em; }
+.title.long { font-size: clamp(32px, 4vw, 60px); }
+.sub { font-size: 20px; font-weight: 600; margin-top: 14px; opacity: .8; }
+.play { position: relative; width: clamp(190px, min(21vw, 32vh), 320px); aspect-ratio: 1; flex: none; color: var(--on-third); border-radius: 50%; }
+.play .shape { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--third); overflow: visible; }
+.play .glyph { position: absolute; inset: 32%; width: 36%; height: 36%; fill: currentColor; }
+.play:disabled { cursor: default; opacity: .45; }
+.play:not(:disabled):active .glyph { scale: .85; }
+
+.modes, .seek, .row { flex: none; }
+.seek { position: relative; height: 56px; }
+.seek canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.over { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.over:disabled { cursor: default; }
+.ring { position: absolute; inset: 0; border-radius: 28px; pointer-events: none; }
+.row { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 18px; font-variant-numeric: tabular-nums; }
+.row .gap { flex: 1; }
+.round { width: 64px; height: 56px; border-radius: 28px; display: grid; place-items: center; background: color-mix(in srgb, var(--on-hero) 12%, transparent);
+  transition: border-radius .4s var(--spring), width .4s var(--spring); }
+.round:active { border-radius: 14px; width: 76px; }
+.round:disabled { opacity: .35; cursor: default; }
+.tones { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 22px; }
+.tones button { height: 56px; padding: 0 16px; border-radius: 28px; font-size: 17px; font-weight: 900; background: color-mix(in srgb, var(--on-hero) 12%, transparent);
+  transition: border-radius .4s var(--spring); }
+.tones button[aria-pressed=true] { border-radius: 16px; background: var(--on-hero); color: var(--hero); }
+
+.vol { grid-area: vol; background: var(--second); color: var(--on-second); border-radius: 48px; padding: 24px 32px 26px; }
+.vol .top { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.vol output { font-size: 72px; font-weight: 900; letter-spacing: -.05em; line-height: 1; font-variant-numeric: tabular-nums; }
+.vol .hint { font-weight: 700; margin-left: auto; text-align: right; }
+.slider { position: relative; height: 88px; margin-top: 14px; touch-action: none; }
+.slider .on, .slider .off { position: absolute; top: 8px; bottom: 8px; transition: border-radius .2s; }
+.slider .on { left: 0; background: var(--on-second); border-radius: 26px 8px 8px 26px; }
+.slider .off { right: 0; background: color-mix(in srgb, var(--on-second) 16%, transparent); border-radius: 8px 26px 26px 8px; overflow: hidden; }
+.slider .bar { position: absolute; top: 0; bottom: 0; width: 6px; margin-left: -3px; border-radius: 3px; background: var(--on-second); }
+.slider:active .bar { width: 4px; margin-left: -2px; }
+.slider .limit { position: absolute; top: 8px; bottom: 8px; right: 0; border-radius: 0 26px 26px 0; pointer-events: none;
+  background: repeating-linear-gradient(-45deg, var(--third) 0 5px, transparent 5px 15px); opacity: .6; }
+
+aside { grid-area: side; background: var(--container); border-radius: 48px; padding: 28px 20px 20px; display: flex; flex-direction: column; gap: 14px; min-height: 300px; min-width: 0; }
+aside h2 { font-size: 34px; font-weight: 900; letter-spacing: -.04em; padding: 0 12px; }
+.list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; overflow: auto; flex: 1; }
+.list li { display: flex; border-radius: 12px; background: var(--container-high); transition: border-radius .4s var(--spring); flex: none; }
+.list li:first-child { border-top-left-radius: 28px; border-top-right-radius: 28px; }
+.list li:last-child { border-bottom-left-radius: 28px; border-bottom-right-radius: 28px; }
+.list li.now { background: var(--primary); color: var(--on-primary); border-radius: 36px; }
+.list .pick { flex: 1; min-width: 0; text-align: left; padding: 14px 4px 14px 22px; border-radius: inherit; }
+.list b, .list span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list b { font-weight: 800; font-size: 17px; }
+.list span { font-size: 14px; opacity: .8; }
+.list .del { width: 52px; display: grid; place-items: center; border-radius: inherit; }
+.empty { flex: 1; display: grid; place-content: center; text-align: center; color: var(--on-dim); padding: 24px; font-size: 18px; font-weight: 600; }
+.add { background: var(--primary); color: var(--on-primary); border-radius: 36px; height: 72px; font-size: 20px; font-weight: 900; display: flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer;
+  transition: border-radius .4s var(--spring); }
+.add:active { border-radius: 18px; }
+.add input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+body.drop aside { outline: 6px dashed var(--primary); outline-offset: -12px; }
+
+.snack { position: fixed; left: 50%; bottom: 28px; translate: -50% 0; max-width: min(640px, calc(100vw - 32px)); background: var(--error); color: var(--on-error);
+  border-radius: 28px; padding: 18px 26px; font-weight: 700; box-shadow: 0 6px 24px #0005; }
+@media (min-width: 901px) and (min-height: 720px) {
+  body { height: 100vh; }
+  .hero, aside { min-height: 0; }
+  .hero { padding-block: 28px; }
+}
+@media (max-width: 900px) {
+  body { grid-template: "bar" auto "hero" auto "vol" auto "side" auto / minmax(0, 1fr); padding: 12px; }
+  .hero { padding: 24px; border-radius: 40px; }
+  .stage { flex-direction: column-reverse; align-items: flex-start; gap: 20px; }
+  .words { width: 100%; }
+  .play { align-self: center; }
+  .modes { align-self: stretch; } .modes button, .modes button[aria-pressed=true] { flex: 1; padding: 0 6px; justify-content: center; } .modes svg { display: none; }
+  .vol { border-radius: 40px; padding: 22px; } .vol output { font-size: 56px; } .vol .hint { margin-left: 0; text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Talon Amp</h1>
+  <div class="range" role="group" aria-label="Highest pitch"><span>Up to</span>
+    <button data-khz="10">10</button><button data-khz="15">15</button><button data-khz="18">18</button><span>kHz</span></div>
+  <div class="chip" id="demo" hidden>Demo, no sound</div>
+  <div class="chip" id="gaps" hidden></div>
+  <div class="chip" id="volts" hidden></div>
+  <div class="chip" id="state" role="status">Connecting</div>
+</header>
+
+<main class="hero">
+  <div class="modes" role="group" aria-label="Source">
+    <button data-mode="play"><svg class="i" viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h5V3z"/></svg>Files</button>
+    <button data-mode="live"><svg class="i" viewBox="0 0 24 24"><path d="M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-6l1 3H8l1-3H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/></svg>This PC</button>
+    <button data-mode="tone"><svg class="i" viewBox="0 0 24 24"><path d="M2 12c2.5-10 5-10 7.5-2.500S14 19 16 13s3-5 6-1" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>Tone</button>
+  </div>
+  <div class="stage">
+    <div class="words">
+      <div class="title" id="title"></div>
+      <div class="sub" id="sub"></div>
+      <div class="tones" id="tones" role="group" aria-label="Tone" hidden></div>
+    </div>
+    <button class="play" id="play" aria-label="Play">
+      <svg class="shape" viewBox="-100 -100 200 200" aria-hidden="true"><path id="shape"/></svg>
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path id="glyph"/></svg>
+    </button>
+  </div>
+  <div class="seek"><canvas id="wave"></canvas><input class="over" id="seek" type="range" min="0" max="1000" value="0" aria-label="Position"><div class="ring"></div></div>
+  <div class="row">
+    <span id="pos">0:00</span><span class="gap"></span>
+    <button class="round" id="prev" aria-label="Previous"><svg class="i" viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+    <button class="round" id="stop" aria-label="Stop"><svg class="i" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+    <button class="round" id="next" aria-label="Next"><svg class="i" viewBox="0 0 24 24"><path d="M16 5h3v14h-3zM4 5v14l11-7z"/></svg></button>
+    <span class="gap"></span><span id="dur">0:00</span>
+  </div>
+</main>
+
+<section class="vol" aria-label="Volume">
+  <div class="top"><output id="watts">1 W</output><div class="hint" id="hint"></div></div>
+  <div class="slider"><div class="on"></div><div class="off"></div><div class="limit" hidden></div><div class="bar"></div>
+    <input class="over" id="vol" type="range" min="0" max="1000" step="1" aria-label="Volume in watts"><div class="ring"></div></div>
+</section>
+
+<aside>
+  <h2>Up next</h2>
+  <ul class="list" id="list" hidden></ul>
+  <div class="empty" id="empty">Drop music anywhere on this page</div>
+  <label class="add"><input type="file" id="file" accept="audio/*,video/*" multiple><svg class="i" viewBox="0 0 24 24"><path d="M10.5 4h3v6.500H20v3h-6.500V20h-3v-6.500H4v-3h6.500z"/></svg><span id="addText">Add music</span></label>
+</aside>
+<div class="snack" id="snack" role="alert" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const PLAY = "M7 3.500v17a1.2 1.2 0 0 0 1.9 1l12-8.500a1.2 1.2 0 0 0 0-2l-12-8.500A1.2 1.2 0 0 0 7 3.500z";
+const PAUSE = "M5.5 3h3A1.5 1.5 0 0 1 10 4.500v15A1.5 1.5 0 0 1 8.5 21h-3A1.5 1.5 0 0 1 4 19.500v-15A1.5 1.5 0 0 1 5.5 3zM15.5 3h3A1.5 1.5 0 0 1 20 4.500v15a1.5 1.5 0 0 1-1.5 1.500h-3A1.5 1.5 0 0 1 14 19.500v-15A1.5 1.5 0 0 1 15.5 3z";
+const STOP = "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z";
+const TONES = [100, 200, 440, 1000];
+let S = null, view = "play", tone = 200, volHeld = 0, seekHeld = false, lastError = null, listKey = "", snackTimer;
+
+function snack(text) {
+  $("snack").textContent = text; $("snack").hidden = false;
+  clearTimeout(snackTimer); snackTimer = setTimeout(() => $("snack").hidden = true, 6000);
+}
+async function api(path, args = {}, body) {
+  try {
+    const r = await fetch(`/api/${path}?${new URLSearchParams(args)}`, {method: "POST", headers: {"X-Talon": "1"}, body});
+    if (!r.ok) snack((await r.json().catch(() => ({}))).error || "That did not work");
+    return r.ok;
+  } catch { snack("The player is not running any more. Start gui.py again."); return false; }
+}
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const active = () => S && S.mode === "playing";
+const mine = () => S && S.mode !== "idle" && S.kind === view;
+const current = () => S && S.kind === "play" && S.mode !== "idle" ? S.tracks.find(t => t.id === S.what) : null;
+
+// Volume: equal steps of the slider are equal steps in loudness
+const toWatts = v => S.min * (S.max / S.min) ** (v / 1000);
+const toPos = w => 1000 * Math.log(w / S.min) / Math.log(S.max / S.min);
+const nice = w => w >= 10 ? Math.round(w) : w >= 1 ? Math.round(w * 10) / 10 : Math.round(w * 100) / 100;
+function drawVolume(v) {
+  const f = v / 1000, slider = document.querySelector(".slider");
+  slider.querySelector(".bar").style.left = `${f * 100}%`;
+  slider.querySelector(".on").style.width = `max(0px, calc(${f * 100}% - 9px))`;
+  slider.querySelector(".off").style.width = `max(0px, calc(${(1 - f) * 100}% - 9px))`;
+  $("watts").textContent = `${nice(toWatts(v))} W`;
+  $("vol").setAttribute("aria-valuetext", $("watts").textContent);
+  const over = S.clean && S.clean < S.max, limit = slider.querySelector(".limit");
+  limit.hidden = !over;
+  if (over) limit.style.width = `${Math.min(100, 100 - toPos(Math.max(S.clean, S.min)) / 10)}%`;
+  $("hint").textContent = over ? toWatts(v) > S.clean ? `Distorts above ${nice(S.clean)} W on this supply` : `Clean up to ${nice(S.clean)} W on this supply` : "";
+}
+let volSent = 0, volTimer;
+function sendVolume() {
+  clearTimeout(volTimer);
+  const wait = 40 - (Date.now() - volSent);
+  if (wait > 0) { volTimer = setTimeout(sendVolume, wait); return; }
+  volSent = Date.now();
+  api("volume", {watts: toWatts(+$("vol").value)});
+}
+$("vol").oninput = () => { if (!S) return; volHeld = Date.now(); drawVolume(+$("vol").value); sendVolume(); };
+
+// Actions
+function go() {
+  if (!S) return;
+  if (active() && mine()) return view === "play" ? api("pause") : api("stop");
+  if (view === "live") return api("live");
+  if (view === "tone") return api("tone", {hz: tone});
+  if (S.mode === "paused" && current()) return api("play", {id: S.what, start: S.pos});
+  if (S.tracks.length) api("play", {id: S.tracks[0].id});
+}
+function hop(d) {
+  const c = current(); if (!c) return;
+  const i = S.tracks.indexOf(c);
+  if (d < 0 && (S.pos > 3 || i === 0)) return api("play", {id: c.id});
+  if (S.tracks[i + d]) api("play", {id: S.tracks[i + d].id});
+}
+$("play").onclick = go;
+$("stop").onclick = () => api("stop");
+$("prev").onclick = () => hop(-1);
+$("next").onclick = () => hop(1);
+$("seek").oninput = () => { seekHeld = true; };
+$("seek").onchange = () => { const c = current(); seekHeld = false; if (c) api("play", {id: c.id, start: c.dur * $("seek").value / 1000}); };
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { view = b.dataset.mode; render(); });
+TONES.forEach(hz => {
+  const b = document.createElement("button");
+  b.textContent = hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`; b.dataset.hz = hz;
+  b.onclick = () => { tone = hz; render(); };
+  $("tones").append(b);
+});
+addEventListener("keydown", e => {
+  if (e.key === "Escape") { e.preventDefault(); api("stop"); }
+  if (e.key === " " && !e.target.closest("button, label")) { e.preventDefault(); go(); }
+});
+
+document.querySelectorAll("[data-khz]").forEach(b => b.onclick = () => api("range", {khz: b.dataset.khz}));
+
+// Adding files
+async function add(files) {
+  let n = 0;
+  for (const f of files) {
+    $("addText").textContent = `Adding ${++n} of ${files.length}`;
+    await api("add", {name: f.name}, f);
+  }
+  $("addText").textContent = "Add music";
+}
+$("file").onchange = async e => { const f = [...e.target.files]; e.target.value = ""; await add(f); };
+let drags = 0;
+addEventListener("dragenter", () => { drags++; document.body.classList.add("drop"); });
+addEventListener("dragleave", () => { if (--drags <= 0) { drags = 0; document.body.classList.remove("drop"); } });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => { e.preventDefault(); drags = 0; document.body.classList.remove("drop"); view = "play"; add([...e.dataTransfer.files]); });
+
+function drawList() {
+  const c = current(), key = JSON.stringify([S.tracks, c && c.id]);
+  if (key === listKey) return;
+  listKey = key;
+  $("list").hidden = !S.tracks.length; $("empty").hidden = !!S.tracks.length;
+  $("list").replaceChildren(...S.tracks.map(t => {
+    const li = document.createElement("li"), pick = document.createElement("button"), del = document.createElement("button");
+    const b = document.createElement("b"), s = document.createElement("span");
+    b.textContent = t.title; s.textContent = [t.artist, clock(t.dur)].filter(Boolean).join("  ·  ");
+    pick.className = "pick"; pick.append(b, s); pick.onclick = () => { view = "play"; api("play", {id: t.id}); };
+    del.className = "del"; del.setAttribute("aria-label", `Remove ${t.title}`);
+    del.innerHTML = '<svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>';
+    del.onclick = () => api("remove", {id: t.id});
+    if (c && c.id === t.id) { li.className = "now"; pick.setAttribute("aria-current", "true"); }
+    li.append(pick, del); return li;
+  }));
+}
+const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+
+function render() {
+  if (!S) return;
+  const c = current(), on = active() && mine(), t = S.talon;
+  document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === view));
+  document.querySelectorAll("[data-hz]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.hz === tone));
+  document.querySelectorAll("[data-khz]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.khz === S.khz));
+  $("tones").hidden = view !== "tone";
+  let title, sub;
+  if (view === "live") { title = on ? "Live from this PC" : "Send it any sound"; sub = `Choose “Talon Amp${S.demo ? " (demo)" : ""}” as the output of an app or the whole PC. About 0.2 s behind the picture.`; }
+  else if (view === "tone") { title = on ? `${S.what} Hz` : "Test tone"; sub = "Five seconds, at the volume below"; }
+  else if (c || S.tracks.length) { const x = c || S.tracks[0]; title = x.title; sub = x.artist || (S.mode === "paused" ? "Paused" : c ? "Now playing" : "Ready"); }
+  else { title = "Play something loud"; sub = "Add music to start"; }
+  put("title", title); put("sub", sub);
+  $("title").classList.toggle("long", title.length > 24 || view === "live");
+  $("play").disabled = !t || (view === "play" && !S.tracks.length);
+  $("play").setAttribute("aria-label", on ? view === "play" ? "Pause" : "Stop" : "Play");
+  $("glyph").setAttribute("d", on ? view === "play" ? PAUSE : STOP : PLAY);
+  const seekable = !!c && view === "play";
+  $("seek").disabled = !seekable; $("prev").disabled = !seekable;
+  $("next").disabled = !seekable || S.tracks.indexOf(c) === S.tracks.length - 1;
+  $("stop").disabled = S.mode === "idle";
+  if (!seekHeld) $("seek").value = seekable && c.dur ? 1000 * S.pos / c.dur : 0;
+  put("pos", clock(seekable ? seekHeld ? c.dur * $("seek").value / 1000 : S.pos : 0)); put("dur", clock(seekable ? c.dur : 0));
+  $("seek").setAttribute("aria-valuetext", $("pos").textContent);
+
+  $("demo").hidden = !S.demo;
+  $("volts").hidden = !t; if (t) put("volts", `${t.volts.toFixed(1)} V`);
+  $("gaps").hidden = !(t && t.gaps && S.mode === "playing"); if (t) put("gaps", `${t.gaps} gaps`);
+  put("state", !t ? "Amp not answering" : ["Ready", "Playing", "Tripped: check for a short", "Supply out of range"][t.state]);
+  $("state").className = `chip ${!t || t.state > 1 ? "bad" : "ok"}`;
+  if (Date.now() - volHeld > 600) { const v = Math.round(toPos(S.watts)); $("vol").value = v; drawVolume(v); }
+  drawList();
+  if (lastError !== null && S.errorId !== lastError && S.error) snack(S.error);
+  lastError = S.errorId;
+}
+
+// Moving parts: the button's shape and the wavy progress line
+const N = 180, shapes = {
+  circle: () => 1,
+  square: a => { const p = 4.5; return .94 / (Math.abs(Math.cos(a)) ** p + Math.abs(Math.sin(a)) ** p) ** (1 / p); },
+  cookie: a => .93 + .07 * Math.cos(9 * a),
+};
+const tables = Object.fromEntries(Object.entries(shapes).map(([k, f]) => [k, Array.from({length: N}, (_, i) => f(i / N * 2 * Math.PI))]));
+const r = tables.circle.slice(), v = new Array(N).fill(0);
+let spin = 0, level = 0, amp = 0, phase = 0, before = 0;
+function frame(now) {
+  const dt = Math.min(.05, (now - before) / 1000); before = now;
+  const on = active() && mine(), shape = tables[on ? "cookie" : mine() ? "square" : "circle"];
+  level += ((on ? S.level : 0) - level) * Math.min(1, dt * 14);
+  if (still.matches) { shape.forEach((x, i) => r[i] = x); spin = 0; }
+  else {
+    for (let i = 0; i < N; i++) { v[i] += (260 * (shape[i] - r[i]) - 18 * v[i]) * dt; r[i] += v[i] * dt; }
+    if (on) spin += dt * .5; else { spin %= 2 * Math.PI / 9; spin *= Math.max(0, 1 - dt * 8); }
+    phase += dt * (on ? 5 : 0);
+  }
+  const size = still.matches ? 92 : 86 + 14 * Math.sqrt(level);
+  let d = "";
+  for (let i = 0; i < N; i++) { const a = i / N * 2 * Math.PI + spin; d += `${i ? "L" : "M"}${(Math.cos(a) * r[i] * size).toFixed(1)} ${(Math.sin(a) * r[i] * size).toFixed(1)}`; }
+  $("shape").setAttribute("d", d + "Z");
+
+  const cv = $("wave"), w = cv.clientWidth, h = cv.clientHeight, k = devicePixelRatio;
+  if (cv.width !== Math.round(w * k) || cv.height !== Math.round(h * k)) { cv.width = Math.round(w * k); cv.height = Math.round(h * k); }
+  const g = cv.getContext("2d"); g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h);
+  const ink = getComputedStyle(cv).color, at = 8 + (w - 16) * (view === "play" ? $("seek").value / 1000 : on ? 1 : 0), y = h / 2;
+  amp += ((on && !still.matches ? 9 : 0) - amp) * Math.min(1, dt * 6);
+  g.lineCap = "round"; g.lineWidth = 10; g.strokeStyle = ink;
+  g.globalAlpha = .2; if (at + 18 < w - 8) { g.beginPath(); g.moveTo(at + 18, y); g.lineTo(w - 8, y); g.stroke(); }
+  g.globalAlpha = 1; g.beginPath();
+  for (let x = 8; x <= at; x += 2) g.lineTo(x, y + amp * Math.min(1, (x - 8) / 30, (at - x) / 30) * Math.sin(x / 11 - phase));
+  g.lineTo(at, y); g.stroke();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const events = new EventSource("/events");
+events.onmessage = e => { S = JSON.parse(e.data); render(); };
+events.onerror = () => { put("state", "Player not running"); $("state").className = "chip bad"; $("play").disabled = true; };
+</script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+# Music over CAN
+
+`amp.c` runs on the controller (loaded with [../can-loader](../can-loader/README.md)) and
+plays 40 kHz mono sound from the bus. `canplay.py` and `gui.py` send them.
+
+    ../can-loader/build.sh ../can-audio/amp.c
+    ../can-loader/canload.py load ../can-loader/build/amp.hex
+    ./canplay.py info                   supply voltage and state, no sound
+    ./canplay.py tone 200
+    ./canplay.py play song.mp3
+    ./canplay.py live                   plays what is sent to the "Talon Amp" output
+    ./gui.py                            the same in a window; --demo needs no hardware
+
+While `gui.py` or `live` runs, the PC has an extra sound output called "Talon Amp".
+In the window, Space plays and pauses, Esc stops.
+
+- `--watts` is peak sine power into 6 ohm, default 0.1.
+- The controller limits it to 60 W itself (`MAX_PEAK_MV` in `dsp.h`), using the supply
+  voltage it measures. **Set this for your speaker.** 60 W here is 90 W into 4 ohm.
+- The supply limits it first: about 11 W on a full 3S LiPo and 40 W at 24 V, undistorted.
+- If data stops, the sound glides to silence and the outputs switch off after 0.3 s.
+- The current trip is a coarse backstop (about 7 A). It does not replace a fuse.
+- Audio uses most of a 1 Mbit/s bus. Give it a bus of its own.
+- The window is served only to this PC, on 127.0.0.1.
+
+`test/test_audio.py` runs the real sample code and player on the PC. `test/test_gui.py`
+drives the window's server with a simulated controller.
+
+## Sound path
+
+- The PWM switches at 20 kHz but takes a new duty for each half of the pulse, so the sample
+  rate is 40 kHz. `test/hw_double.py` checks this on the chip, and the dead time with it,
+  without waking the gate driver. Chips older than revision A8 may not support it (erratum 24).
+- `codec.h` packs 7 samples into each CAN frame: 5,714 frames/s, about two thirds of a
+  1 Mbit/s bus. Its noise is about 50 dB below the sound or better, and quiet parts are exact.
+  `canplay.py` compiles `encoder.c` with gcc on first use.
+- `--khz` (or the buttons in the window) sets the highest pitch, 18 by default. Lower it if the top
+  end bothers you.

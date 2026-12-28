@@ -1,0 +1,175 @@
+"""The amp's real sample code (dsp.h, codec.h) and the real player, on the PC."""
+import ctypes
+import math
+import os
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import canplay as p
+
+so = os.path.join(tempfile.mkdtemp(), "dsp.so")
+subprocess.run(["gcc", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-fsanitize=undefined",
+                "-fno-sanitize-recover", os.path.join(HERE, "shim.c"), "-o", so], check=True)
+L = ctypes.CDLL(so)
+HALF, MAX_D, DEAD, RATE = 3000, 2760, 60, p.RATE
+
+
+def wave(x):
+    x = np.clip(np.round(x), -32768, 32767).astype("<i2")
+    return np.pad(x, (0, -len(x) % 7))
+
+
+def volts(d, supply):                       # what the speaker sees: dead time eats 60 counts
+    d = np.asarray(d, float)
+    return np.sign(d) * np.maximum(np.abs(d) - DEAD, 0) / HALF * supply
+
+
+def run(samples, supply, mv, extra=0):
+    L.t_reset(); L.t_target(L.t_gain(round(mv), round(supply * 1000)))
+    frames, out, buf = p.Encoder()(wave(samples).tobytes()), [], (ctypes.c_int16 * 700)()
+    while frames or L.t_fill():
+        k = max(0, 900 - L.t_fill())
+        for f in frames[:k]: L.t_push(f)
+        frames = frames[k:]
+        n = 700 if frames or L.t_fill() > 100 else 7
+        L.t_steps(n, buf); out += buf[:n]
+        if L.t_fill() and not frames and L.t_dry(): break       # shorter than the start level
+    L.t_steps(extra, None)
+    return np.array(out)
+
+
+t = np.arange(RATE) / RATE
+
+# Volume limit: whatever is asked, on any supply, never above 60 W into 6 ohm.
+worst = 0
+loud = np.concatenate([np.tile([32767, -32768], 4000), np.full(6000, 32767), np.full(6000, -32768)])
+for supply in (6, 9, 12.6, 20, 24, 28):
+    for watts in (0.1, 1, 10, 25, 60, 300):
+        out = run(loud, supply, min(65535, p.peak_mv(watts)))
+        peak = np.abs(volts(out, supply)).max()
+        worst = max(worst, peak * peak / 12)
+        want = min(math.sqrt(12 * min(watts, 60)), supply * MAX_D / HALF)
+        assert abs(peak - want) < 0.03 * want + 0.05, (supply, watts, peak, want)
+        assert np.abs(out).max() <= MAX_D
+assert worst < 61, worst
+print(f"ok volume: right level on every supply, never above {worst:.1f} W")
+assert L.t_gain(26833, 4000) == 0 and L.t_gain(65535, 6000) == MAX_D * 16
+
+# Compression on its own: error relative to the sound, and what is left below 15 kHz.
+rng = np.random.default_rng(1)
+pink = np.fft.irfft(np.fft.rfft(rng.standard_normal(RATE * 2)) / np.sqrt(np.maximum(np.arange(RATE + 1), 40)) * (np.arange(RATE + 1) < 30000))
+pink *= 8000 / pink.std()
+bass = 26000 * np.sin(2 * np.pi * 50 * t)
+clips = {"loud bass": bass, "bass + 12 kHz": 0.7 * bass + 5000 * np.sin(2 * np.pi * 12000 * t), "music-like noise": pink,
+         "quiet": pink / 200, "12 kHz": 20000 * np.sin(2 * np.pi * 12000 * t), "clicks": np.where(np.arange(RATE) % 4001 < 3, 32767, 0)}
+for name, x in clips.items():
+    x = wave(x)
+    frames = p.Encoder()(x.tobytes())
+    out, st = np.zeros(len(x), "<i2"), (ctypes.c_int16 * 2)()
+    L.t_decode(st, b"".join(frames), out.ctypes.data_as(ctypes.c_void_p), len(frames))
+    e = out.astype(float) - x
+    snr = 20 * math.log10(x.astype(float).std() / max(e.std(), 1e-9)) if e.any() else 999
+    assert snr > 40 or name == "clicks" and snr > 25, (name, snr)
+    print(f"ok compression, {name}: noise {snr:.0f} dB below the sound" if e.any() else f"ok compression, {name}: exact")
+
+# A lost frame must fade out, not stay.
+x = wave(pink); frames = p.Encoder()(x.tobytes())
+good, bad = np.zeros(len(x), "<i2"), np.zeros(len(x) - 7, "<i2")
+for fr, arr in ((frames, good), (frames[:1000] + frames[1001:], bad)):
+    L.t_decode((ctypes.c_int16 * 2)(), b"".join(fr), arr.ctypes.data_as(ctypes.c_void_p), len(fr))
+diff = np.abs(good[7007:].astype(int) - bad[7000:])
+heal = int(np.nonzero(diff > 30)[0].max(initial=0)) / RATE * 1000
+assert heal < 20, heal
+print(f"ok a lost frame heals within {heal:.1f} ms")
+
+# Whole chain, from samples to voltage.
+for hz, watts in ((200, 0.01), (200, 1), (14000, 0.1)):
+    x = 32767 * np.sin(2 * np.pi * hz * np.arange(RATE) / RATE)
+    out = volts(run(x, 12.6, p.peak_mv(watts)), 12.6)[16000:36000]
+    spec = np.fft.rfft(out) / len(out) * 2
+    k = hz * len(out) // RATE
+    a, spec[k - 1 : k + 2] = abs(spec[k]), 0
+    rest = math.sqrt((np.abs(spec[1:]) ** 2).sum() / 2)
+    want = p.peak_mv(watts) / 1000
+    assert abs(a - want) < 0.05 * want, (hz, watts, a, want)
+    print(f"ok {hz} Hz at {watts} W: {a:.3f} V of {want:.3f} V, everything else {rest * 1000:.1f} mV")
+
+# Data stops: no jump, silence, and the off timer runs.
+out = run(np.full(10000, 30000), 12.6, 3464)
+L.t_reset(); L.t_target(L.t_gain(3464, 12600))
+for f in p.Encoder()(wave(np.full(10500, 30000)).tobytes())[:1000]: L.t_push(f)
+buf = (ctypes.c_int16 * 20000)(); L.t_steps(20000, buf); out = np.array(buf[:])
+steps = np.abs(np.diff(out[6900:]))[np.abs(out[6900:-1]) > 100]
+assert steps.max() < 25 and abs(out[-1]) <= 1 and L.t_dry() > 12000 and L.t_underruns() == 1, (steps.max(), out[-1], L.t_dry())
+print("ok data stopping glides to silence, then the outputs switch off")
+
+# What the player's filter lets through.
+wav = os.path.join(tempfile.mkdtemp(), "n.wav")
+subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=r=48000:d=4:a=0.3:seed=1", "-ac", "2", wav], check=True)
+for khz in (10, 15, 18):
+    read, close = p.open_source("play", wav, khz=khz)
+    x = np.frombuffer(read(RATE * 6), "<i2").astype(float); close()
+    n = 4000
+    power = (np.abs(np.fft.rfft(x[: len(x) // n * n].reshape(-1, n) * np.hanning(n))) ** 2).mean(0)
+    db = 10 * np.log10(power / power[50:500].mean())        # 10 Hz steps
+    top = np.nonzero(np.convolve(db, np.ones(20) / 20, "same") > -3)[0].max() / 100
+    assert abs(top - khz) < 0.7 and db[int(khz * 100 + 1500) :].max(initial=-99) < -45, (khz, top)
+    print(f"ok {khz} kHz setting: flat to {top:.1f} kHz")
+
+
+class Talon:
+    """Bus with a simulated Talon: its clock, its buffer, its status frames."""
+    def __init__(self, supply=12600, late=0.0):
+        self.t = 0.0; self.ticks = 0; self.state = 0; self.supply = supply
+        self.rng = random.Random(3); self.late = late; self.q = []; self.sent = 0; self.top = 0
+        L.t_reset()
+
+    def advance(self, dt):
+        self.t += dt
+        while (left := int(self.t * RATE) - self.ticks) > 0:
+            n = min(left, 800 - self.ticks % 800)
+            if self.state == 1: L.t_steps(n, None)
+            self.ticks += n
+            if self.ticks % 800 == 0:
+                self.q.append(struct.pack("<BBHHBB", 16 | self.state, L.t_underruns() & 255, L.t_fill(), self.supply, 33, 33))
+
+    def send(self, arb, d, wait=True):
+        self.advance(130e-6)
+        if d[0] == 1: self.advance(0.13); self.state = 1; L.t_reset()
+        if d[0] == 3: self.state = 0
+
+    def send_many(self, arb, frames):
+        assert arb == p.ID_AUDIO
+        for f in frames:
+            self.advance(125e-6); L.t_push(f); self.sent += 1
+            self.top = max(self.top, L.t_fill())
+
+    def recv(self, timeout):
+        if self.rng.random() < self.late: self.advance(self.rng.uniform(0, 0.08))   # busy PC
+        end = self.t + timeout
+        while not self.q and self.t < end: self.advance(0.001)
+        return self.q.pop(0) if self.q else None
+
+
+# late: chance per wait of the PC freezing for up to 80 ms.
+for late in (0, 0.01):
+    tal = Talon(late=late); left = [RATE * 60 * 2]
+    def read(n):
+        k = min(n, left[0]); left[0] -= k; return bytes(k)
+    p.Player(tal).play(read, 1)
+    gaps = L.t_underruns()                              # one at the very end is normal
+    assert tal.sent == math.ceil(RATE * 60 / 7) and tal.top < 1023 and gaps <= 1, (tal.sent, tal.top, gaps)
+    print(f"ok one minute, freeze chance {late}: no gaps, buffer peak {tal.top} of 1023")
+
+old = struct.pack("<BBHHBB", 0, 0, 0, 12000, 33, 33)
+try:
+    p.Status(old); raise AssertionError("old amp accepted")
+except p.canload.LoaderError as e:
+    print("ok notices an amp program of another version")

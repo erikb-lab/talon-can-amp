@@ -45,6 +45,7 @@ h1 { font-size: 30px; font-weight: 900; letter-spacing: -.03em; margin-right: au
 .range { display: flex; align-items: center; gap: 3px; font-weight: 700; }
 .range span { padding: 0 6px; color: var(--on-dim); }
 .range button { height: 42px; min-width: 48px; border-radius: 10px; font-weight: 800; background: var(--container-high); transition: border-radius .4s var(--spring), min-width .4s var(--spring); }
+.range button:disabled { opacity: .35; cursor: default; }
 .range button[aria-pressed=true] { border-radius: 21px; min-width: 60px; background: var(--third); color: var(--on-third); }
 
 .hero { grid-area: hero; background: var(--hero); color: var(--on-hero); border-radius: 56px; padding: 32px 40px;
@@ -188,7 +189,7 @@ body.drop aside { outline: 6px dashed var(--primary); outline-offset: -12px; }
   <div class="slider"><div class="on"></div><div class="off"></div><div class="limit" hidden></div><div class="bar"></div>
     <input class="over" id="vol" type="range" min="0" max="1000" step="1" aria-label="Volume in watts"><div class="ring"></div></div>
   <div class="spk" role="group" aria-label="Speaker size">
-    <button data-size="small">Small, 5 W</button><button data-size="medium">Medium, 20 W</button><button data-size="big">Big, 60 W</button>
+    <button data-size="small">Small, 5 W</button><button data-size="medium">Medium, 20 W</button><button data-size="big">Big, 60 W</button><button data-size="sub">Sub</button>
     <button class="check" id="check">Check speaker</button></div>
 </section>
 
@@ -206,7 +207,8 @@ const still = matchMedia("(prefers-reduced-motion: reduce)");
 const PLAY = "M7 3.500v17a1.2 1.2 0 0 0 1.9 1l12-8.500a1.2 1.2 0 0 0 0-2l-12-8.500A1.2 1.2 0 0 0 7 3.500z";
 const PAUSE = "M5.5 3h3A1.5 1.5 0 0 1 10 4.500v15A1.5 1.5 0 0 1 8.5 21h-3A1.5 1.5 0 0 1 4 19.500v-15A1.5 1.5 0 0 1 5.5 3zM15.5 3h3A1.5 1.5 0 0 1 20 4.500v15a1.5 1.5 0 0 1-1.5 1.500h-3A1.5 1.5 0 0 1 14 19.500v-15A1.5 1.5 0 0 1 15.5 3z";
 const STOP = "M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z";
-const TONES = [100, 200, 440, 1000];
+const TONES = {full: [100, 200, 440, 1000], sub: [25, 40, 60, 100]};
+const sub = () => S && S.size === "sub";
 let S = null, view = "play", tone = 200, volHeld = 0, seekHeld = false, lastError = null, listKey = "", snackTimer;
 
 function snack(text) {
@@ -240,6 +242,7 @@ function drawVolume(v) {
   limit.hidden = !over;
   if (over) limit.style.width = `${Math.min(100, 100 - toPos(Math.max(S.clean, S.min)) / 10)}%`;
   $("hint").textContent = over ? toWatts(v) > S.clean ? `Distorts above ${nice(S.clean)} W on this supply` : `Clean up to ${nice(S.clean)} W on this supply` : "";
+  if (S.size === "sub") $("hint").textContent = `${S.ohms ? "" : "Not checked, assuming 2 Ω. "}Only 20 to 120 Hz. ${$("hint").textContent}`;
 }
 let volSent = 0, volTimer;
 function sendVolume() {
@@ -273,12 +276,13 @@ $("next").onclick = () => hop(1);
 $("seek").oninput = () => { seekHeld = true; };
 $("seek").onchange = () => { const c = current(); seekHeld = false; if (c) api("play", {id: c.id, start: c.dur * $("seek").value / 1000}); };
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { view = b.dataset.mode; render(); });
-TONES.forEach(hz => {
+Object.entries(TONES).forEach(([set, list]) => list.forEach(hz => {
   const b = document.createElement("button");
+  b.dataset.set = set;
   b.textContent = hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`; b.dataset.hz = hz;
   b.onclick = () => { tone = hz; render(); };
   $("tones").append(b);
-});
+}));
 addEventListener("keydown", e => {
   if (e.key === "Escape") { e.preventDefault(); api("stop"); }
   if (e.key === " " && !e.target.closest("button, label")) { e.preventDefault(); go(); }
@@ -330,13 +334,17 @@ function render() {
   document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === view));
   document.querySelectorAll("[data-hz]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.hz === tone));
   document.querySelectorAll("[data-khz]").forEach(b => b.setAttribute("aria-pressed", +b.dataset.khz === S.khz));
+  const set = sub() ? "sub" : "full";
+  if (!TONES[set].includes(tone)) tone = TONES[set][1];
+  document.querySelectorAll("[data-set]").forEach(b => { b.hidden = b.dataset.set !== set; });
+  document.querySelectorAll("[data-khz]").forEach(b => { b.disabled = sub(); });
   $("tones").hidden = view !== "tone";
-  let title, sub;
-  if (view === "live") { title = on ? "Live from this PC" : "Send it any sound"; sub = `Choose “Talon Amp${S.demo ? " (demo)" : ""}” as the output of an app or the whole PC. About 0.2 s behind the picture.`; }
-  else if (view === "tone") { title = on ? `${S.what} Hz` : "Test tone"; sub = "Five seconds, at the volume below"; }
-  else if (c || S.tracks.length) { const x = c || S.tracks[0]; title = x.title; sub = x.artist || (S.mode === "paused" ? "Paused" : c ? "Now playing" : "Ready"); }
-  else { title = "Play something loud"; sub = "Add music to start"; }
-  put("title", title); put("sub", sub);
+  let title, note;
+  if (view === "live") { title = on ? "Live from this PC" : "Send it any sound"; note = `Choose “Talon Amp${S.demo ? " (demo)" : ""}” as the output of an app or the whole PC. About 0.2 s behind the picture.`; }
+  else if (view === "tone") { title = on ? `${S.what} Hz` : "Test tone"; note = "Five seconds, at the volume below"; }
+  else if (c || S.tracks.length) { const x = c || S.tracks[0]; title = x.title; note = x.artist || (S.mode === "paused" ? "Paused" : c ? "Now playing" : "Ready"); }
+  else { title = "Play something loud"; note = "Add music to start"; }
+  put("title", title); put("sub", note);
   $("title").classList.toggle("long", title.length > 24 || view === "live");
   $("play").disabled = !t || S.mode === "checking" || (view === "play" && !S.tracks.length);
   $("play").setAttribute("aria-label", on ? view === "play" ? "Pause" : "Stop" : "Play");

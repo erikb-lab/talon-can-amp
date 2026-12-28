@@ -66,7 +66,16 @@ try:
     call("POST", "/api/size?size=medium")
     assert snap()["watts"] == 20                        # a smaller speaker turns it down at once
     assert call("POST", "/api/size?size=huge")[0] == 400
-    call("POST", "/api/size?size=small"); call("POST", "/api/volume?watts=2")
+    assert call("POST", "/api/tone?hz=25")[0] == 400        # deep bass only for a sub
+    call("POST", "/api/size?size=sub")
+    s = snap()
+    assert s["watts"] == 0.1 and s["ohms"] is None and s["max"] == 60
+    assert call("POST", "/api/tone?hz=25")[0] == 200 and call("POST", "/api/tone?hz=1000")[0] == 400
+    until("sub tone", lambda s: s["mode"] == "playing" and s["what"] == 25)
+    call("POST", "/api/size?size=small")                    # never leave 25 Hz on a small speaker
+    until("sub tone stops", lambda s: s["mode"] == "idle", 2)
+    call("POST", "/api/volume?watts=2")
+    print("ok sub mode: starts at 0.1 W, deep tones only there")
     print("ok volume stays within the speaker size")
 
     call("POST", "/api/check")

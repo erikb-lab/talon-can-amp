@@ -139,6 +139,14 @@ for khz in (10, 15, 18):
     assert abs(top - khz) < 0.7 and db[int(khz * 100 + 1500) :].max(initial=-99) < -45, (khz, top)
     print(f"ok {khz} kHz setting: flat to {top:.1f} kHz")
 
+read, close = p.open_source("play", wav, sub=True)
+x = np.frombuffer(read(RATE * 6), "<i2").astype(float); close()
+n = 8000
+power = (np.abs(np.fft.rfft(x[: len(x) // n * n].reshape(-1, n) * np.hanning(n))) ** 2).mean(0)
+db = 10 * np.log10(power / power[8:16].mean())             # 5 Hz steps, relative to 40-80 Hz
+assert -4 < db[5:8].mean() and -9 < db[22:27].mean() < -3 and db[80:400].max() < -30, (db[5:8].mean(), db[22:27].mean(), db[80:400].max())
+print(f"ok sub: 25-40 Hz {db[5:8].mean():+.0f} dB, 120 Hz {db[22:27].mean():+.0f} dB, above 400 Hz below {db[80:400].max():+.0f} dB")
+
 
 class Talon:
     """Bus with a simulated Talon: its clock, its buffer, its status frames."""
@@ -154,7 +162,7 @@ class Talon:
             if self.state == 1: L.t_steps(n, None)
             self.ticks += n
             if self.ticks % 800 == 0:
-                self.q.append(struct.pack("<BBHHBB", 16 | self.state, L.t_underruns() & 255, L.t_fill(), self.supply, 33, 33))
+                self.q.append(struct.pack("<BBHHBB", p.PROTOCOL << 4 | self.state, L.t_underruns() & 255, L.t_fill(), self.supply, 33, 33))
 
     def send(self, arb, d, wait=True):
         self.advance(130e-6)

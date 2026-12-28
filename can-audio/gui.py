@@ -27,7 +27,7 @@ import canload  # canplay puts it on the path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MIN_WATTS, START_WATTS, MAX_UPLOAD = 0.05, 0.1, 1 << 30
-SIZES = {"small": 5, "medium": 20, "big": 60}          # W; small until told otherwise
+SIZES = {"small": 5, "medium": 20, "big": 60, "sub": 60}          # W; small until told otherwise
 
 
 class DemoBus:
@@ -72,7 +72,7 @@ class DemoBus:
         if self.check:
             time.sleep(0.15)
             v, self.count = self.check.pop(0), self.count + 1
-            return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | 4, self.count - 1, int(v * 16), 12000, 0, 0)
+            return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | canplay.CHECKING, self.count - 1, int(v * 16), 12000, 0, 0)
         return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | self.state, 0, int(self.fill / canplay.SAMPLES), 12380, 33, 33)
 
     def close(self):
@@ -113,8 +113,21 @@ class Engine(threading.Thread):
 
     def set_size(self, size):
         with self.lock:
+            swap = "sub" in (size, self.size) and size != self.size
             self.size = size
             self.watts = min(self.watts, SIZES[size])
+            if swap:                                    # other sound, probably another speaker
+                self.watts = START_WATTS
+                self.ohms = None
+                if self.mode in ("playing", "checking"):
+                    if self.kind in ("play", "live"):
+                        self.play(self.kind, self.what, self.pos if self.kind == "play" else 0.0)
+                    else:
+                        self.halt(False)
+
+    def load(self):
+        """Ohms to count with. Unchecked, assume the usual; for a sub 2, which errs on the quiet side."""
+        return self.ohms or (2.0 if self.size == "sub" else canplay.OHMS)
 
     def check(self, player):
         def tick():
@@ -128,7 +141,7 @@ class Engine(threading.Thread):
             r = player.check(tick)
             with self.lock:
                 self.found = r is not None
-                if r and r < 1.5:
+                if r and r < (0.8 if self.size == "sub" else 1.5):
                     raise canload.LoaderError(f"about {r:.1f} ohm: too low for a speaker, check for a short")
                 self.ohms = r
         except Changed:
@@ -168,7 +181,7 @@ class Engine(threading.Thread):
                 "talon": t and {"state": t.state, "volts": t.supply_mv / 1000, "gaps": t.underruns,
                                 "buffer": round(t.fill / canplay.RATE * 1000)},
                 # 92 % of the supply is the most the amp puts out
-                "clean": t and min(canplay.MAX_WATTS, (t.supply_mv / 1000 * 0.92) ** 2 / 2 / (self.ohms or canplay.OHMS)),
+                "clean": t and min(canplay.MAX_WATTS, (t.supply_mv / 1000 * 0.92) ** 2 / 2 / self.load()),
                 "size": self.size, "ohms": self.ohms and round(self.ohms, 1), "found": self.found,
             }
 
@@ -203,7 +216,8 @@ class Engine(threading.Thread):
         kind, what, start = job
         if kind == "check":
             return self.check(player)
-        player.ohms = self.ohms or canplay.OHMS
+        with self.lock:
+            player.ohms, player.sub = self.load(), self.size == "sub"
         track = self.track(what) if kind == "play" else None
         if kind == "play" and not track:
             return
@@ -213,7 +227,7 @@ class Engine(threading.Thread):
                 self.mode, self.kind, self.what, self.pos = "playing", kind, what, start
                 self.now_watts = min(self.watts, START_WATTS)       # always come up gently
                 self.levels.clear()
-            read, close = canplay.open_source(kind, track["path"] if track else what, start=start, khz=self.khz)
+            read, close = canplay.open_source(kind, track["path"] if track else what, start=start, khz=self.khz, sub=player.sub)
             sent = [0]
 
             def tap(n):
@@ -354,12 +368,13 @@ def handler(engine, folder, port, demo):
                 engine.play("live", engine.sink.monitor)
             elif what == "tone":
                 hz = float(q["hz"])
-                if not 40 <= hz <= 18000:
-                    raise ValueError("tone must be 40 to 18000 Hz")
+                low, high = (20, 120) if engine.size == "sub" else (40, 18000)
+                if not low <= hz <= high:
+                    raise ValueError(f"tone must be {low} to {high} Hz for this speaker")
                 engine.play("tone", hz)
             elif what == "size":
                 if q["size"] not in SIZES:
-                    raise ValueError("size must be small, medium or big")
+                    raise ValueError("size must be small, medium, big or sub")
                 engine.set_size(q["size"])
             elif what == "check":
                 engine.play("check")

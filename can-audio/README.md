@@ -21,7 +21,7 @@ In the window, Space plays and pauses, Esc stops.
 - Dropouts with no gaps counted point to the supply, not the bus. A USB-C trigger board at
   20 V caused them; a 3S LiPo did not.
 - If data stops, the sound glides to silence and the outputs switch off after 0.3 s.
-- The current trip is a coarse backstop (about 7 A). It does not replace a fuse.
+- The current trip is a coarse backstop (about 8 A, 15 A for a sub). It does not replace a fuse.
 - Audio uses most of a 1 Mbit/s bus. Give it a bus of its own.
 - The window is served only to this PC, on 127.0.0.1.
 
@@ -35,6 +35,11 @@ drives the window's server with a simulated controller.
 - "Check speaker" (`canplay.py check`) measures its resistance in about 3 s, almost silently, so
   that the watts are roughly right for that speaker. It notices when nothing is connected. It
   cannot know how much power a speaker survives.
+- **Sub** plays only 20 to 120 Hz and starts at 0.1 W. The current trip goes from about 8 A to
+  about 15 A (+-15 %), meant to stay below a battery pack that cuts off at 20 A. Until you run
+  the check it assumes 2 ohm. A 3S LiPo gives about 33 W into 2 ohm. On the command line: `--sub`.
+  Not tried with a real subwoofer yet, and nobody has checked how hot the board gets.
+- Never use Sub on a small speaker: the deep bass can tear it, even at low power.
 - Rough: 10-15 %, calibrated on one controller with three speaker setups at 12 V, so it only
   runs on 9 to 15 V. See [PLAN_ohms.md](PLAN_ohms.md). Without a check, 6 ohm is assumed; on the
   command line pass `--ohms`.

@@ -7,6 +7,7 @@
   canplay.py info                 supply voltage and state, no sound
   canplay.py check                rough speaker resistance, 3 s, almost silent
 
+  --sub        for a subwoofer: only 20 to 120 Hz, more current allowed
   --khz K      highest pitch to send, default and at most 18
   --ohms R     speaker resistance, default 6; see check
   --watts W    peak power into that, default 0.1. The Talon itself stops at 60.
@@ -26,9 +27,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../can-loader"))
 import canload
 
-ID_CTRL, ID_STAT, ID_AUDIO, PROTOCOL = 0x5A8, 0x5A9, 0x5B1, 1
+ID_CTRL, ID_STAT, ID_AUDIO, PROTOCOL = 0x5A8, 0x5A9, 0x5B1, 2
 RATE, OHMS, MAX_WATTS = 40000, 6, 60
 KHZ, MAX_KHZ = 18.0, 18.0
+SUB_HZ = 20, 120                    # below 20 Hz a cone only wastes its travel
 SAMPLES = 7                         # per CAN frame, see codec.h
 TARGET = 900                        # frames to keep in the Talon's buffer of 1024
 STATES = ["off", "playing", "SWITCHED OFF: too much current, check for a short", "supply voltage out of range",
@@ -105,8 +107,8 @@ def frames_to_send(frames):
 
 
 class Player:
-    def __init__(self, bus, ohms=OHMS):
-        self.bus, self.ohms = bus, ohms
+    def __init__(self, bus, ohms=OHMS, sub=False):
+        self.bus, self.ohms, self.sub = bus, ohms, sub
 
     def status(self, timeout=0.5):
         d = self.bus.recv(timeout)
@@ -123,7 +125,7 @@ class Player:
         level, encode, unit = struct.pack("<H", peak_mv(watts, self.ohms)), Encoder(), 2 * SAMPLES
         if not self.latest():
             raise canload.LoaderError("no answer: is amp.hex running? (canload.py load build/amp.hex)")
-        self.bus.send(ID_CTRL, b"\x01" + level)
+        self.bus.send(ID_CTRL, b"\x01" + level + bytes([self.sub]))
         for _ in range(30):                 # older reports may still show the last run's state
             s = self.latest()
             if s and s.state == 1:
@@ -238,7 +240,7 @@ class Sink:
             pass                            # already gone
 
 
-def open_source(kind, what=None, seconds=None, start=0.0, khz=KHZ):
+def open_source(kind, what=None, seconds=None, start=0.0, khz=KHZ, sub=False):
     """Returns (read, close) for Player.play. kind: play (a file), live (a sink's monitor) or tone."""
     if kind == "tone":
         hz, total = float(what), int((seconds or 5) * RATE)
@@ -255,8 +257,10 @@ def open_source(kind, what=None, seconds=None, start=0.0, khz=KHZ):
     src = (["-ss", str(start), "-i", what] if kind == "play"
            else ["-f", "pulse", "-fragment_size", "1024", "-i", what])
     limit = ["-t", str(seconds)] if seconds else []
+    low, high = SUB_HZ
+    band = f"highpass=f={low},lowpass=f={high},lowpass=f={high}" if sub else "highpass=f=40"
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", *src, *limit, "-vn", "-ac", "1", "-ar", str(RATE),
-                             "-af", f"highpass=f=40,aresample={RATE}:filter_size=128:cutoff={khz * 2000 / RATE}", "-f", "s16le", "-"], stdout=subprocess.PIPE)
+                             "-af", f"{band},aresample={RATE}:filter_size=128:cutoff={khz * 2000 / RATE}", "-f", "s16le", "-"], stdout=subprocess.PIPE)
     proc.stdout.peek(1)                     # wait for the first sound, so the amp does not run dry
     if kind == "live":
         os.set_blocking(proc.stdout.fileno(), False)
@@ -273,6 +277,7 @@ def main():
     ap.add_argument("action", choices=["play", "live", "tone", "info", "check"])
     ap.add_argument("what", nargs="?")
     ap.add_argument("--watts", type=float, default=0.1)
+    ap.add_argument("--sub", action="store_true")
     ap.add_argument("--ohms", type=float, default=OHMS)
     ap.add_argument("--khz", type=float, default=KHZ)
     ap.add_argument("--channel", default="can0")
@@ -283,13 +288,13 @@ def main():
     if not 0 < args.watts <= MAX_WATTS:
         ap.error(f"--watts must be above 0 and at most {MAX_WATTS}")
 
-    if not 1.5 <= args.ohms <= 32:
-        ap.error("--ohms must be 1.5 to 32")
+    if not 0.8 <= args.ohms <= 32:
+        ap.error("--ohms must be 0.8 to 32")
     if not 1 <= args.khz <= MAX_KHZ:
         ap.error(f"--khz must be 1 to {MAX_KHZ:g}")
 
     bus = canload.CanBus(args.channel, reply_id=ID_STAT)
-    player, close, sink = Player(bus, args.ohms), lambda: None, None
+    player, close, sink = Player(bus, args.ohms, args.sub), lambda: None, None
     try:
         if args.action == "info":
             s = player.latest()
@@ -305,7 +310,7 @@ def main():
             sink = Sink()
             args.what = sink.monitor
             print('choose "Talon Amp" as the output, Ctrl+C to stop')
-        read, close = open_source(args.action, args.what, args.seconds, khz=args.khz)
+        read, close = open_source(args.action, args.what, args.seconds, khz=args.khz, sub=args.sub)
 
         shown = [0.0]
 

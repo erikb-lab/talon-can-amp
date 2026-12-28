@@ -3,17 +3,20 @@
 #include "../can-loader/app.h"
 #include "dsp.h"
 
-#define ID_CTRL   0x5A8u            // PC: [1 start | 2 volume, peak mV lo, hi], [3 stop] or [4 check speaker]
+#define ID_CTRL   0x5A8u            // PC: [1 start, peak mV lo, hi, 1 for a sub], [2 volume, peak mV lo, hi], [3 stop] or [4 check speaker]
 #define ID_STAT   0x5A9u            // Talon, every 20 ms
 #define ID_AUDIO  0x5B1u            // PC: one frame of codec.h, 7 samples
-#define PROTOCOL  0x10              // sent with the state, so that canplay.py notices a mismatch
+#define PROTOCOL  0x20              // sent with the state, so that canplay.py notices a mismatch
 
 #define SUPPLY_NUM  29              // RC0 counts x 29 = mV: divider of 9, 3.3 V, 10 bits
-#define TRIP_COUNTS 30              // RA1 rise that means a short; about 1 A per 4.5 counts
+// RA1 rise that switches off, about 3.6 counts per A of supply current (PLAN_ohms.md).
+#define TRIP_COUNTS 30              // 8 A: more than a normal speaker can draw
+#define TRIP_SUB    54              // 15 A +-15 %: below the 20 A of the battery protection
 #define DRY_LIMIT   12000u          // 0.3 s without data: outputs off
 
 enum { OFF = 0, ON = 1, TRIPPED = 2, BAD_SUPPLY = 3, CHECKING = 4 };
 static uint8_t state = OFF;
+static uint8_t trip = TRIP_COUNTS;
 static uint16_t peak_mv, supply_mv, amps_base, amps_now;
 
 static uint8_t checking;
@@ -261,8 +264,9 @@ int main(void) {
         if (id == ID_AUDIO && n == 8) {
             push(d);
         } else if (id == ID_CTRL && n) {
-            if (n == 3 && (d[0] == 1 || d[0] == 2)) peak_mv = d[1] | (uint16_t)d[2] << 8;
-            if (d[0] == 1 && state != ON) { amp_on(); last = TMR1; }
+            if ((d[0] == 1 && n == 4) || (d[0] == 2 && n == 3)) peak_mv = d[1] | (uint16_t)d[2] << 8;
+            if (d[0] == 1 && n == 4) trip = d[3] == 1 ? TRIP_SUB : TRIP_COUNTS;
+            if (d[0] == 1 && n == 4 && state != ON) { amp_on(); last = TMR1; }
             if (d[0] == 3) amp_off(OFF);
             if (d[0] == 4 && state != ON) { state = OFF; check_speaker(); last = TMR1; }
         } else if (id == ID_CMD && n && d[0] == 1) {
@@ -272,7 +276,7 @@ int main(void) {
         adc_poll();
         if (state == ON) {
             gain_target = gain_for(peak_mv, supply_mv);
-            if (amps_now > amps_base + TRIP_COUNTS) amp_off(TRIPPED);
+            if (amps_now > amps_base + trip) amp_off(TRIPPED);
             else if (dry > DRY_LIMIT) amp_off(OFF);
         }
         if ((uint16_t)(TMR1 - last) < 4688) continue;       // 20 ms

@@ -15,4 +15,8 @@ its end in 12-bit mode. Data: `test/ohms_4ohm.json` (speaker marked 4 ohm), `tes
 - Meter on the single speakers, poor contact: 3.9 and 3.5. The Talon has them the other way
   round (3.4 and 4.1). Swapped readings would explain it; not confirmed. Trust it to about 10-15 %.
 - Prediction made before the last test (8.2 or 9.5 raw) was wrong both ways: it read 7.0.
+- 24 V: the check always uses a sixth of the supply, so pulse lengths stay the same and signal and
+  noise should both double (4 V on the speaker). Simulated from the 12 V data; if the noise is off
+  by 100 % the result moves by up to about 25 %. 4 V on a 4.7 ohm speaker ran without a trip, from
+  12 V (`test/ohms_array.json`). Not yet run on a supply above 12 V.
 - hw_ohms.hex replaces the amp while measuring; reload amp.hex afterwards.

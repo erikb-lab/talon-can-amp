@@ -1,5 +1,5 @@
 // Experiment: measure the speaker's resistance with the bridge current sensor on RA1.
-// Applies slowly changing DC, at most 2.5 V, and samples the current at chosen moments of
+// Applies slowly changing DC, at most 4 V, and samples the current at chosen moments of
 // the PWM period. One leg stays low while the other switches: that makes one long drive
 // pulse per period, so switching noise can settle before the sample. Run through hw_ohms.py.
 #include "../../can-loader/app.h"
@@ -13,7 +13,7 @@
 #endif
 #define PHASES  10
 #define SAMPLES 1024
-#define MAX_MV  2500
+#define MAX_MV  4000
 #define TRIP    400                             // 12-bit counts, about 20 A
 
 static volatile int16_t target;                 // duty difference, counts

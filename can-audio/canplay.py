@@ -179,7 +179,7 @@ class Player:
             if not s or s.state != CHECKING:
                 continue
             if s.underruns >= 250:
-                raise canload.LoaderError(["speaker check needs a 9 to 15 V supply, this is "
+                raise canload.LoaderError(["speaker check needs a 9 to 26 V supply, this is "
                                            f"{s.supply_mv / 1000:.1f} V", "speaker check stopped",
                                            "too much current: check for a short", "speaker check got no readings"]
                                           [min(s.underruns - 250, 3)])

@@ -60,6 +60,21 @@ for name, low, high in (("4ohm", 3.1, 4.0), ("35", 3.5, 4.5), ("series74", 7.4, 
     assert low < r < high, (name, r)
     print(f"ok speaker check, {name}: {r:.1f} ohm")
 assert recorded("open") is None
+
+# 24 V: a sixth of the supply again, so signal and switching noise double. The noise could also
+# grow differently; from none to twice the expected amount must still give a usable answer.
+def recorded_24(name, noise):
+    import json
+    get = lambda n, s: np.mean([r["row"][1:6] for r in json.load(open(os.path.join(HERE, f"ohms_{n}.json")))["runs"]
+                                if r["mv"] == 2000 and r["sign"] == s], 0)
+    rows = [2 * (get(name, s) - get("open", s)) + 2 * noise * get("open", s) for s in (1, -1)]
+    return p.speaker_ohms([131.3, *(131.3 + rows[0]), *(131.3 + rows[1])], 24000)
+
+
+for name in ("4ohm", "35", "series74"):
+    low, mid, high = recorded_24(name, 2), recorded_24(name, 1), recorded_24(name, 0)
+    assert abs(mid / recorded(name) - 1) < 0.01 and 0.8 < low / mid and high / mid < 1.25, (name, low, mid, high)
+    print(f"ok speaker check at 24 V, {name}: {mid:.1f} ohm, {low:.1f} to {high:.1f} if the noise is off by 100 %")
 assert p.peak_mv(1, 6) == 3464 and p.peak_mv(1, 3) == 2449
 print("ok speaker check, nothing connected: says so")
 

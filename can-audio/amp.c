@@ -192,7 +192,9 @@ static void check_send(uint8_t index, uint16_t v) {
 // About 3 s. Index 0: at rest, 1-5 and 6-10: five moments each way, x 16. 250 up: failed.
 static void check_speaker(void) {
     static const uint16_t before[5] = {80, 120, 180, 240, 300};     // x 8.3 ns
-    if (supply_mv < 9000 || supply_mv > 15000) { check_send(250, 0); return; }
+    // Always a sixth of the supply, so the pulses are equally long and all readings simply grow
+    // with the voltage: 2 V on the speaker at 12 V, 4 V at 24 V.
+    if (supply_mv < 9000 || supply_mv > 26000) { check_send(250, 0); return; }
     check_fail = 0;
     check_target = 0; smooth1 = smooth2 = 0;
     AD1CON1bits.ADON = 0;

@@ -47,8 +47,8 @@ drives the window's server with a simulated controller.
   the check it assumes 2 ohm. A 3S LiPo gives about 33 W into 2 ohm. On the command line: `--sub`.
   Not tried with a real subwoofer yet, and nobody has checked how hot the board gets.
 - Never use Sub on a small speaker: the deep bass can tear it, even at low power.
-- Rough: 10-15 %, calibrated on one controller with three speaker setups at 12 V, so it only
-  runs on 9 to 15 V. See [PLAN_ohms.md](PLAN_ohms.md). Without a check, 6 ohm is assumed; on the
+- Rough: 10-15 %, calibrated on one controller with three speaker setups at 12 V. It runs on 9
+  to 26 V, but above 12 V it has only been simulated. See [PLAN_ohms.md](PLAN_ohms.md). Without a check, 6 ohm is assumed; on the
   command line pass `--ohms`.
 
 ## Sound path

@@ -30,7 +30,8 @@ measured with audio equipment.
 - **Shorts:** this board can deliver 60 A. Put a fuse in the supply (5 A is plenty) and keep
   the two output wires apart. The firmware's current trip is only a coarse backstop.
 - **Output wires:** connect a speaker and nothing else. Neither wire is ground.
-- **Supply:** stay at 24 V or below.
+- **Supply:** stay at 24 V or below, and check the actual voltage and polarity with a meter before
+  you connect it. Do not trust the label: the controller is rated for 28 V at most.
 - **USB-C trigger boards make a poor supply.** With one at 20 V the sound dropped out, and the
   voltage sagged by about 1 V as soon as the amp switched on, even in silence. A 3S LiPo
   stayed steady. If the sound cuts out, suspect the supply first: `canplay.py info` and the

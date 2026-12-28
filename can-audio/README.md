@@ -18,6 +18,8 @@ In the window, Space plays and pauses, Esc stops.
 - The controller limits it to 60 W itself (`MAX_PEAK_MV` in `dsp.h`), using the supply
   voltage it measures. **Set this for your speaker.** 60 W here is 90 W into 4 ohm.
 - The supply limits it first: about 11 W on a full 3S LiPo and 40 W at 24 V, undistorted.
+- Dropouts with no gaps counted point to the supply, not the bus. A USB-C trigger board at
+  20 V caused them; a 3S LiPo did not.
 - If data stops, the sound glides to silence and the outputs switch off after 0.3 s.
 - The current trip is a coarse backstop (about 7 A). It does not replace a fuse.
 - Audio uses most of a 1 Mbit/s bus. Give it a bus of its own.

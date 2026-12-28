@@ -31,6 +31,10 @@ measured with audio equipment.
   the two output wires apart. The firmware's current trip is only a coarse backstop.
 - **Output wires:** connect a speaker and nothing else. Neither wire is ground.
 - **Supply:** stay at 24 V or below.
+- **USB-C trigger boards make a poor supply.** With one at 20 V the sound dropped out, and the
+  voltage sagged by about 1 V as soon as the amp switched on, even in silence. A 3S LiPo
+  stayed steady. If the sound cuts out, suspect the supply first: `canplay.py info` and the
+  player window show its voltage.
 - **While programming over ICSP:** never connect the motor supply while the ESP32 feeds the
   3.3 V pad.
 - 0.1 W was already loud. Start there.

@@ -3,20 +3,24 @@
 #include "../can-loader/app.h"
 #include "dsp.h"
 
-#define ID_CTRL   0x5A8u            // PC: [1 start, peak mV lo, hi, 1 for a sub], [2 volume, peak mV lo, hi], [3 stop] or [4 check speaker]
+#define ID_CTRL   0x5A8u            // PC: [1 start, peak mV lo, hi], [2 volume, peak mV lo, hi],
+                                    // [3 stop], [4 check speaker] or [5 current limit, 0.1 A lo, hi]
 #define ID_STAT   0x5A9u            // Talon, every 20 ms
 #define ID_AUDIO  0x5B1u            // PC: one frame of codec.h, 7 samples
-#define PROTOCOL  0x30              // sent with the state, so that canplay.py notices a mismatch
+#define PROTOCOL  0x40              // sent with the state, so that canplay.py notices a mismatch
 
 #define SUPPLY_NUM  29              // RC0 counts x 29 = mV: divider of 9, 3.3 V, 10 bits
-// RA1 rise that switches off, about 3.6 counts per A of supply current (PLAN_ohms.md).
-#define TRIP_COUNTS 30              // 8 A: more than a normal speaker can draw
-#define TRIP_SUB    54              // 15 A +-15 %: below the 20 A of the battery protection
+// RA1 rises about 3.6 counts per A of supply current, +-15 % (PLAN_ohms.md). At the limit the
+// amp turns itself down, see current_limit; if that does not help it switches off, see over_limit.
+#define COUNTS(deci_amps) ((uint16_t)((deci_amps) * 9u / 25u))
+#define MIN_LIMIT   10              // 0.1 A
+#define MAX_LIMIT   300
+#define START_LIMIT 80
 #define DRY_LIMIT   12000u          // 0.3 s without data: outputs off
 
-enum { OFF = 0, ON = 1, TRIPPED = 2, BAD_SUPPLY = 3, CHECKING = 4, HOT = 5 };
+enum { OFF = 0, ON = 1, TRIPPED = 2, BAD_SUPPLY = 3, CHECKING = 4, HOT = 5, LOW_BATTERY = 6 };
 static uint8_t state = OFF;
-static uint8_t trip = TRIP_COUNTS;
+static uint16_t limit = COUNTS(START_LIMIT);
 static uint8_t temp_50;                         // RC1 in 10 mV: degrees C + 50 if it is what it seems
 static uint16_t peak_mv, supply_mv, amps_base, amps_now;
 
@@ -135,7 +139,8 @@ static void amp_off(uint8_t why) {
 }
 
 static void amp_on(void) {
-    if (supply_mv < 6000 || supply_mv > 28500) { amp_off(BAD_SUPPLY); return; }
+    if (supply_mv > 28500) { amp_off(BAD_SUPPLY); return; }
+    if (battery_empty || supply_mv <= LOW_MV) { amp_off(LOW_BATTERY); return; }
     if (temp_50 >= HOT_AGAIN) { amp_off(HOT); return; }
     dsp_reset();
     PDC2 = HALF / 2; PDC3 = HALF / 2;
@@ -269,16 +274,17 @@ int main(void) {
     pwm_init();
     adc_init();
 
-    uint16_t last = TMR1, beats = 0;
+    uint16_t last = TMR1, beats = 0, tick = TMR1;
     while (1) {
         uint8_t d[8], n;
         uint16_t id = can_receive(d, &n);
         if (id == ID_AUDIO && n == 8) {
             push(d);
         } else if (id == ID_CTRL && n) {
-            if ((d[0] == 1 && n == 4) || (d[0] == 2 && n == 3)) peak_mv = d[1] | (uint16_t)d[2] << 8;
-            if (d[0] == 1 && n == 4) trip = d[3] == 1 ? TRIP_SUB : TRIP_COUNTS;
-            if (d[0] == 1 && n == 4 && state != ON) { amp_on(); last = TMR1; }
+            uint16_t v = n == 3 ? d[1] | (uint16_t)d[2] << 8 : 0;
+            if (n == 3 && (d[0] == 1 || d[0] == 2)) peak_mv = v;
+            if (n == 3 && d[0] == 5) limit = COUNTS(v < MIN_LIMIT ? MIN_LIMIT : v > MAX_LIMIT ? MAX_LIMIT : v);
+            if (d[0] == 1 && n == 3 && state != ON) { amp_on(); last = TMR1; }
             if (d[0] == 3) amp_off(OFF);
             if (d[0] == 4 && state != ON) { state = OFF; check_speaker(); last = TMR1; }
         } else if (id == ID_CMD && n && d[0] == 1) {
@@ -286,15 +292,23 @@ int main(void) {
             enter_loader();
         }
         adc_poll();
+        if ((uint16_t)(TMR1 - tick) >= 234) {               // 1 ms
+            tick = TMR1;
+            if (state == ON) {
+                int16_t rise = (int16_t)(amps_now - amps_base);
+                current_limit(rise, limit);
+                if (over_limit(rise, limit)) amp_off(TRIPPED);
+            }
+        }
         if (state == ON) {
-            gain_target = heat_limit(gain_for(peak_mv, supply_mv), temp_50);
-            if (amps_now > amps_base + trip) amp_off(TRIPPED);
-            else if (temp_50 >= HOT_OFF) amp_off(HOT);
+            gain_target = ducked(heat_limit(gain_for(peak_mv, supply_mv), temp_50));
+            if (temp_50 >= HOT_OFF) amp_off(HOT);
             else if (dry > DRY_LIMIT) amp_off(OFF);
         }
         if ((uint16_t)(TMR1 - last) < 4688) continue;       // 20 ms
         last = TMR1;
         ClrWdt();
+        if (battery_low(supply_mv) && state == ON) amp_off(LOW_BATTERY);
         report();
         if (beats < 250 && ++beats == 250) app_ok();        // 5 s
         if (state != ON) LATB = (LATB & ~3) | (beats & 127 ? 0 : 1);

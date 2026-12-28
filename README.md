@@ -28,17 +28,17 @@ measured with audio equipment.
   Set `MAX_PEAK_MV` in `can-audio/dsp.h` for yours *before* connecting it. A small speaker
   is destroyed in moments. A lower impedance gets more power at the same setting.
 - **Shorts:** this board can deliver 60 A. Put a fuse in the supply (5 A is plenty) and keep
-  the two output wires apart. The firmware's current trip is only a coarse backstop.
+  the two output wires apart. The firmware's current limit is only a coarse backstop.
 - **Output wires:** connect a speaker and nothing else. Neither wire is ground.
 - **Supply:** stay at 24 V or below, and check the actual voltage and polarity with a meter before
   you connect it. Do not trust the label: the controller is rated for 28 V at most.
 - **USB-C trigger boards make a poor supply.** With one at 20 V the sound dropped out, and the
   voltage sagged by about 1 V as soon as the amp switched on, even in silence. A 3S LiPo
-  stayed steady. If the sound cuts out, suspect the supply first: `canplay.py info` and the
-  player window show its voltage.
+  stayed steady. If the sound cuts out, suspect the supply first: the app and
+  `canplay.py info` show its voltage.
 - **While programming over ICSP:** never connect the motor supply while the ESP32 feeds the
   3.3 V pad.
-- 0.1 W was already loud. Start there. The player also limits itself to 5 W until you pick a
+- 0.1 W was already loud. Start there. The app also limits itself to 5 W until you pick a
   bigger speaker size.
 
 ## Parts
@@ -47,7 +47,8 @@ measured with audio equipment.
 |--------|------------|
 | [icsp-programmer](icsp-programmer/README.md) | An ESP32-C3 as programmer, used once with the case open |
 | [can-loader](can-loader/README.md) | Bootloader: replaces programs over CAN, survives power cuts and broken programs |
-| [can-audio](can-audio/README.md) | The amplifier, a command line player and a player window |
+| [can-audio](can-audio/README.md) | The amplifier, and a command line player |
+| [can-app](can-app/README.md) | **Talon Amp**, the player: a desktop app in Rust that also updates the amplifier |
 | [PINS.md](PINS.md) | What each pin does, and how it was found |
 
 ## You need
@@ -58,6 +59,7 @@ measured with audio equipment.
 - a fused supply, 7 to 24 V
 - Linux, Microchip XC16 v2.10 in `/opt/microchip/xc16`, Python 3 with `python-can` and
   `pyserial`, `numpy` (tests only), `ffmpeg`, `gcc`, and `pactl` (PipeWire or PulseAudio) for the live output
+- for the app: Rust, and the PipeWire and clang development files
 
 ## Steps
 
@@ -71,7 +73,8 @@ measured with audio equipment.
    ignores CAN, and get back in both by power cycling (`rescue`) and with the button.
 6. `can-loader/build.sh ../can-audio/amp.c`, then `can-loader/canload.py load can-loader/build/amp.hex`.
 7. `can-audio/canplay.py info` makes no sound. Then `can-audio/canplay.py tone 200 --watts 0.1`.
-8. `can-audio/gui.py`. Or `gui.py --demo` to try the window without any hardware.
+8. In `can-app`: `cargo build --release && ./target/release/talon-amp --install`. Add `--demo` instead of
+   `--install` to try it without any hardware.
 
 ## Thanks
 

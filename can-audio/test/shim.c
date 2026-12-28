@@ -6,6 +6,10 @@ void t_steps(int n, int16_t *out) { while (n--) { int d = step(); if (out) *out+
 int t_fill(void) { return fill(); }
 int t_gain(int mv, int supply) { return gain_for((uint16_t)mv, (uint16_t)supply); }
 void t_target(int g) { gain_target = (uint16_t)g; }
+void t_limit(int now, int limit) { current_limit((int16_t)now, (uint16_t)limit); }
+int t_over(int now, int limit) { return over_limit((int16_t)now, (uint16_t)limit); }
+int t_battery(int mv) { return battery_low((uint16_t)mv); }
+int t_ducked(int g) { return ducked((uint16_t)g); }
 int t_heat(int g, int t50) { return heat_limit((uint16_t)g, (uint8_t)t50); }
 int t_underruns(void) { return underruns; }
 int t_dry(void) { return dry; }

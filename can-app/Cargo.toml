@@ -1,0 +1,27 @@
+[package]
+name = "talon-amp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+libc = "0.2.192"
+pipewire = "0.10.1"
+rfd = "0.18.0"
+serde_json = "1.0.157"
+symphonia = { version = "0.6.1", features = ["mp3", "aac", "isomp4", "flac", "vorbis", "ogg", "wav", "pcm", "alac", "mkv"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# This decoder notices some FLAC files it cannot read only through its own checks; see Song::new.
+[profile.release.package.symphonia-core]
+debug-assertions = true

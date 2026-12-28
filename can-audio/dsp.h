@@ -23,6 +23,7 @@ static struct codec decoder;
 static volatile uint8_t flowing;                    // 0 until START_FILL is reached
 static volatile uint16_t underruns, dry;            // dry: periods in a row without data
 static volatile uint16_t gain, gain_target;         // PWM counts at full scale x 16
+static uint16_t duck = 4096;                        // current limiter, 4096 = not limiting
 static int16_t held;
 static int32_t err;
 
@@ -37,6 +38,7 @@ static void dsp_reset(void) {
     gain = gain_target = 0;
     held = 0;
     err = 0;
+    duck = 4096;
 }
 
 static void push(const uint8_t *frame) {
@@ -66,6 +68,48 @@ static uint16_t heat_limit(uint16_t g, uint8_t t50) {
     return (uint16_t)((uint32_t)g * (uint16_t)(20 - (t50 - HOT_LESS)) / 20);
 }
 
+// Limit on what the amp draws from its supply. Call every millisecond with the measured
+// current and the limit, both in sensor counts above rest. Turns down fast, up slowly.
+static void current_limit(int16_t now, uint16_t limit) {
+    if (now > 0 && (uint16_t)now > limit) {
+        // The current goes with the square of the volume, so this overshoots a little: good.
+        uint16_t d = (uint16_t)((uint32_t)duck * limit / (uint16_t)now);
+        duck = d < 128 ? 128 : d;
+    } else if (duck < 4096) {
+        duck += 1 + (4096 - duck) / 512;            // back up in 1 to 2 s
+    }
+}
+// A short, or a limit that does not hold: 1 = switch off. A bass hit may pass the limit for the
+// few milliseconds the limiter needs, so only a big excess (5 A = 18 counts) trips at once.
+static uint8_t over_ms;
+static uint8_t over_limit(int16_t now, uint16_t limit) {
+    if (now <= 0 || (uint16_t)now <= limit + limit / 4 + 4) { over_ms = 0; return 0; }
+    return (uint16_t)now > 2 * limit + 18 || ++over_ms >= 40;
+}
+static uint16_t ducked(uint16_t g) { return (uint16_t)((uint32_t)g * duck >> 12); }
+
+// Battery protection, whatever the PC says. Call every 20 ms, playing or not. Returns 1 once the
+// supply has been at 9 V or less for a minute, until it is back at 10 V. Uses a 1.3 s average, and
+// time above 9 V counts backwards, so that neither a bass hit nor the pause after it decides.
+#define LOW_MV     9000u
+#define LOW_BACK   10000u
+#define LOW_TICKS  3000u
+static uint32_t slow_x64;
+static uint16_t low_ticks;
+static uint8_t battery_empty;
+static uint8_t battery_low(uint16_t mv) {
+    if (!slow_x64) slow_x64 = (uint32_t)mv * 64;
+    slow_x64 += mv - (slow_x64 >> 6);
+    uint16_t slow = (uint16_t)(slow_x64 >> 6);
+    if (slow <= LOW_MV) {
+        if (low_ticks < LOW_TICKS && ++low_ticks == LOW_TICKS) battery_empty = 1;
+    } else if (low_ticks && !battery_empty) {
+        low_ticks--;
+    }
+    if (battery_empty && slow >= LOW_BACK) { battery_empty = 0; low_ticks = 0; }
+    return battery_empty;
+}
+
 #ifdef __XC16__
 #define MUL_SU(a, b) __builtin_mulsu(a, b)
 #else
@@ -88,9 +132,9 @@ static int16_t step(void) {
         if (dry < 0xFFFF) dry++;
         held -= held / 128 + (held > 0) - (held < 0);        // glide to silence, no click
     }
-    // Full range in about 0.14 s
+    // Full range in about 0.14 s up and 0.03 s down, so that the limits act in time
     if (gain < gain_target) gain = gain_target - gain > 8 ? gain + 8 : gain_target;
-    else if (gain > gain_target) gain = gain - gain_target > 8 ? gain - 8 : gain_target;
+    else if (gain > gain_target) gain = gain - gain_target > 32 ? gain - 32 : gain_target;
 
     int32_t x = MUL_SU(held, gain);                         // counts x 2^19
     // Give back what the dead time takes away.

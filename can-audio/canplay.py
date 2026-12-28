@@ -7,7 +7,8 @@
   canplay.py info                 supply voltage and state, no sound
   canplay.py check                rough speaker resistance, 3 s, almost silent
 
-  --sub        for a subwoofer: only 20 to 120 Hz, more current allowed
+  --amps A     most the amp may draw from its supply, default 8, at most 30
+  --sub        for a subwoofer: only 20 to 120 Hz
   --full       everything: do not cut the bass below 40 Hz
   --khz K      highest pitch to send, default and at most 18
   --ohms R     speaker resistance, default 6; see check
@@ -28,14 +29,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../can-loader"))
 import canload
 
-ID_CTRL, ID_STAT, ID_AUDIO, PROTOCOL = 0x5A8, 0x5A9, 0x5B1, 3
+ID_CTRL, ID_STAT, ID_AUDIO, PROTOCOL = 0x5A8, 0x5A9, 0x5B1, 4
 RATE, OHMS, MAX_WATTS = 40000, 6, 60
 KHZ, MAX_KHZ = 18.0, 18.0
+AMPS, MIN_AMPS, MAX_AMPS = 8.0, 1.0, 30.0
 SUB_HZ = 20, 120                    # below 20 Hz a cone only wastes its travel
 SAMPLES = 7                         # per CAN frame, see codec.h
 TARGET = 900                        # frames to keep in the Talon's buffer of 1024
-STATES = ["off", "playing", "SWITCHED OFF: too much current, check for a short", "supply voltage out of range",
-          "checking the speaker", "TOO HOT: let it cool to 75 C"]
+STATES = ["off", "playing", "SWITCHED OFF: too much current. Raise the limit, or check for a short", "supply voltage out of range",
+          "checking the speaker", "TOO HOT: let it cool to 75 C",
+          "BATTERY LOW: 9 V or less. Charge it"]
 HOT = 70                            # degrees C where the amp starts turning itself down, see dsp.h
 CHECKING = 4
 CHECK_MOMENTS = [80 / 120, 120 / 120, 180 / 120, 240 / 120, 300 / 120]     # us before the pulse ends, see amp.c
@@ -44,6 +47,7 @@ CHECK_MOMENTS = [80 / 120, 120 / 120, 180 / 120, 240 / 120, 300 / 120]     # us 
 class Status:
     def __init__(self, d):
         s, self.underruns, self.frames, self.supply_mv, self.rise, t = struct.unpack("<BBHHbB", d)
+        self.amps = max(0.0, self.rise / 3.6)       # from the supply, +-15 %
         self.temp = t - 50                  # degrees C, rough
         if s >> 4 != PROTOCOL:
             raise canload.LoaderError("the Talon runs another version of amp.c: build it and load amp.hex again")
@@ -110,8 +114,8 @@ def frames_to_send(frames):
 
 
 class Player:
-    def __init__(self, bus, ohms=OHMS, sub=False):
-        self.bus, self.ohms, self.sub = bus, ohms, sub
+    def __init__(self, bus, ohms=OHMS, amps=AMPS):
+        self.bus, self.ohms, self.amps = bus, ohms, amps
 
     def status(self, timeout=0.5):
         d = self.bus.recv(timeout)
@@ -128,7 +132,8 @@ class Player:
         level, encode, unit = struct.pack("<H", peak_mv(watts, self.ohms)), Encoder(), 2 * SAMPLES
         if not self.latest():
             raise canload.LoaderError("no answer: is amp.hex running? (canload.py load build/amp.hex)")
-        self.bus.send(ID_CTRL, b"\x01" + level + bytes([self.sub]))
+        self.set_amps(self.amps)
+        self.bus.send(ID_CTRL, b"\x01" + level)
         for _ in range(30):                 # older reports may still show the last run's state
             s = self.latest()
             if s and s.state == 1:
@@ -160,6 +165,10 @@ class Player:
             return s
         finally:
             self.stop()
+
+    def set_amps(self, amps):
+        self.amps = min(max(amps, MIN_AMPS), MAX_AMPS)
+        self.bus.send(ID_CTRL, b"\x05" + struct.pack("<H", round(self.amps * 10)))
 
     def set_watts(self, watts):
         self.bus.send(ID_CTRL, b"\x02" + struct.pack("<H", peak_mv(watts, self.ohms)))
@@ -284,6 +293,7 @@ def main():
     bass = ap.add_mutually_exclusive_group()
     bass.add_argument("--sub", action="store_true")
     bass.add_argument("--full", action="store_true")
+    ap.add_argument("--amps", type=float, default=AMPS)
     ap.add_argument("--ohms", type=float, default=OHMS)
     ap.add_argument("--khz", type=float, default=KHZ)
     ap.add_argument("--channel", default="can0")
@@ -294,13 +304,15 @@ def main():
     if not 0 < args.watts <= MAX_WATTS:
         ap.error(f"--watts must be above 0 and at most {MAX_WATTS}")
 
+    if not MIN_AMPS <= args.amps <= MAX_AMPS:
+        ap.error(f"--amps must be {MIN_AMPS:g} to {MAX_AMPS:g}")
     if not 0.8 <= args.ohms <= 32:
         ap.error("--ohms must be 0.8 to 32")
     if not 1 <= args.khz <= MAX_KHZ:
         ap.error(f"--khz must be 1 to {MAX_KHZ:g}")
 
     bus = canload.CanBus(args.channel, reply_id=ID_STAT)
-    player, close, sink = Player(bus, args.ohms, args.sub), lambda: None, None
+    player, close, sink = Player(bus, args.ohms, args.amps), lambda: None, None
     try:
         if args.action == "info":
             s = player.latest()
@@ -324,7 +336,7 @@ def main():
             if time.monotonic() - shown[0] > 0.5:
                 shown[0] = time.monotonic()
                 print(f"\r{args.watts:g} W peak  supply {s.supply_mv / 1000:.1f} V  buffer {s.fill * 1000 / RATE:.0f} ms  "
-                      f"gaps {s.underruns}  {s.temp} C  current {s.rise:+d}   ", end="", flush=True)
+                      f"gaps {s.underruns}  {s.temp} C  {s.amps:.1f} A   ", end="", flush=True)
 
         s = player.play(read, args.watts, note)
         print(f"\nok finished, {s.underruns if s else '?'} gaps")
@@ -332,7 +344,7 @@ def main():
         print("\nstopped")
     finally:
         close()
-        if sink and sink.created:           # otherwise it belongs to gui.py
+        if sink and sink.created:           # otherwise it belongs to the app
             sink.close()
         bus.close()
 

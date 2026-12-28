@@ -98,6 +98,69 @@ g = [L.t_heat(44160, t + 50) for t in range(-50, 200)]
 assert g[: 121] == [44160] * 121 and g[-1] == 11040 and all(0 <= a - b <= 2300 for a, b in zip(g, g[1:])), g[115:140]
 print(f"ok heat: full to 70 C, {g[127] * 100 // 44160} % of the voltage at 77 C, {g[135] * 100 // 44160} % from 85 C")
 
+# Current limit, closed loop: supply current goes with the square of the volume, the sensor lags 4 ms.
+def draw(full, limit, ms, seen=0.0):
+    peak = []
+    for _ in range(ms):
+        duck = L.t_ducked(4096) / 4096
+        seen += (full * duck * duck - seen) / 4
+        L.t_limit(round(seen), limit)
+        peak.append(full * duck * duck)
+    return peak, seen
+
+
+L.t_reset()
+assert L.t_ducked(4096) == 4096
+calm, _ = draw(20, 29, 1000)
+assert min(calm) == 20                                      # below the limit nothing changes
+heavy, seen = draw(120, 29, 3000)                           # four times too much
+assert max(heavy[40:]) < 29 * 1.25 and sum(heavy[500:]) / 2500 > 29 * 0.6, (max(heavy[40:]), sum(heavy[500:]) / 2500)
+back, _ = draw(10, 29, 3000, seen)
+assert back[-1] == 10 and max(back) <= 10
+L.t_reset(); draw(3000, 29, 200); assert L.t_ducked(4096) >= 128
+print(f"ok current limit: 4 x overload is down to {max(heavy[40:]) / 29:.2f} x the limit after 40 ms, holds {sum(heavy[500:]) / 2500 / 29:.2f} x")
+L.t_reset()
+
+
+def trips(full, ms=200, limit=29):          # full: what the load draws at full volume, in counts
+    L.t_reset(); L.t_over(0, limit); seen = 0.0
+    for k in range(ms):
+        duck = L.t_ducked(4096) / 4096
+        seen += (full * duck * duck - seen) / 4
+        L.t_limit(round(seen), limit)
+        if L.t_over(round(seen), limit): return k + 1
+    return 0
+
+
+assert trips(29) == trips(60) == trips(72) == 0             # loud music is turned down, not cut
+assert 0 < trips(400) <= 3                                  # a short: 110 A
+L.t_reset(); L.t_over(0, 29)
+assert [L.t_over(45, 29) for _ in range(40)].index(1) == 39  # over the limit and it does not help
+print(f"ok over-current: bass at 2.5 x the limit plays on, a short is cut in {trips(400)} ms")
+L.t_reset()
+
+# Battery: off after a minute at 9 V or less, and it stays off until 10 V.
+def after(volts, seconds):                  # volts: a function of time; returns when it says stop
+    for k in range(int(seconds * 50)):
+        if L.t_battery(round(volts(k / 50) * 1000)): return k / 50
+    return None
+
+
+assert after(lambda t: 12, 5) is None
+cut = after(lambda t: 8.9, 100)
+assert 58 < cut < 67, cut
+assert L.t_battery(9500) == 1 and after(lambda t: 9.9, 100) == 0.0          # rebound does not restart it
+for _ in range(1000): L.t_battery(12000)
+assert L.t_battery(12000) == 0
+assert after(lambda t: 8.5 if t % 60 < 30 else 11, 600) is None             # half the time low: goes on
+for _ in range(9000): L.t_battery(12000)
+beat = after(lambda t: 7.5 if t % 0.5 < 0.1 else 9.8, 300)                  # bass sags on a fair battery
+assert beat is None, beat
+for _ in range(9000): L.t_battery(12000)
+beat = after(lambda t: 7.5 if t % 0.5 < 0.2 else 9.2, 300)                  # the same on an empty one
+assert beat and beat < 70, beat
+print(f"ok battery: off after {cut:.0f} s at 8.9 V, stays off until 10 V, bass hits do not fool it")
+
 # Compression on its own: error relative to the sound, and what is left below 15 kHz.
 rng = np.random.default_rng(1)
 pink = np.fft.irfft(np.fft.rfft(rng.standard_normal(RATE * 2)) / np.sqrt(np.maximum(np.arange(RATE + 1), 40)) * (np.arange(RATE + 1) < 30000))

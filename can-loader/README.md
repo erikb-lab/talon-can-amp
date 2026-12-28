@@ -41,6 +41,7 @@ one that runs. Pages are sent, checked, written and read back one at a time.
 
 - `test/test_loader.py`: the real update code (`core.h`) on a simulated chip, with lost and
   corrupted frames and a power cut at every flash operation. No hardware.
+- `test/test_canbus.py`: the adapter's own warnings are not taken for messages. No hardware.
 - `test/hw_flood.py`: bursts of traffic. It found the receive queue bug described in `board.h`.
 - `test/hw_abuse.py`: resets the chip in the middle of updates. Needs the ESP32-C3 attached.
 - `test/hw_power.py`: you pull the power during updates.

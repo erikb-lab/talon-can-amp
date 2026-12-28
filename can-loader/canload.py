@@ -158,8 +158,14 @@ class CanBus:
                 time.sleep(0.0005)
 
     def recv(self, timeout):
-        m = self.bus.recv(timeout)
-        return bytes(m.data) if m and len(m.data) == 8 else None
+        end = time.monotonic() + timeout
+        while True:
+            m = self.bus.recv(max(0, end - time.monotonic()))
+            if not m:
+                return None
+            # The adapter reports its own warnings as "error frames": not from the Talon.
+            if len(m.data) == 8 and not m.is_error_frame:
+                return bytes(m.data)
 
     def close(self):
         self.bus.shutdown()

@@ -37,7 +37,8 @@ measured with audio equipment.
   player window show its voltage.
 - **While programming over ICSP:** never connect the motor supply while the ESP32 feeds the
   3.3 V pad.
-- 0.1 W was already loud. Start there.
+- 0.1 W was already loud. Start there. The player also limits itself to 5 W until you pick a
+  bigger speaker size.
 
 ## Parts
 

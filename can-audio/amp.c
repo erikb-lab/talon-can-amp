@@ -3,7 +3,7 @@
 #include "../can-loader/app.h"
 #include "dsp.h"
 
-#define ID_CTRL   0x5A8u            // PC: [1 start | 2 volume, peak mV lo, hi] or [3 stop]
+#define ID_CTRL   0x5A8u            // PC: [1 start | 2 volume, peak mV lo, hi], [3 stop] or [4 check speaker]
 #define ID_STAT   0x5A9u            // Talon, every 20 ms
 #define ID_AUDIO  0x5B1u            // PC: one frame of codec.h, 7 samples
 #define PROTOCOL  0x10              // sent with the state, so that canplay.py notices a mismatch
@@ -12,12 +12,28 @@
 #define TRIP_COUNTS 30              // RA1 rise that means a short; about 1 A per 4.5 counts
 #define DRY_LIMIT   12000u          // 0.3 s without data: outputs off
 
-enum { OFF = 0, ON = 1, TRIPPED = 2, BAD_SUPPLY = 3 };
+enum { OFF = 0, ON = 1, TRIPPED = 2, BAD_SUPPLY = 3, CHECKING = 4 };
 static uint8_t state = OFF;
 static uint16_t peak_mv, supply_mv, amps_base, amps_now;
 
+static uint8_t checking;
+static volatile int16_t check_target;
+static int32_t smooth1, smooth2;
+
+// Speaker check: one leg stays low, the other makes one long pulse per period.
+static void check_step(void) {
+    smooth1 += (((int32_t)check_target << 16) - smooth1) >> 11;     // 51 ms each: silent
+    smooth2 += (smooth1 - smooth2) >> 11;
+    int16_t d = (int16_t)(smooth2 >> 16);
+    uint16_t off2 = d <= DEAD_TICKS, off3 = d >= -DEAD_TICKS;
+    PDC2 = PDC3 = (d < 0 ? -d : d) + DEAD_TICKS / 2;
+    IOCON2bits.OVRENH = off2; IOCON2bits.OVRENL = off2;             // override: low side on
+    IOCON3bits.OVRENH = off3; IOCON3bits.OVRENL = off3;
+}
+
 void __attribute__((interrupt, no_auto_psv)) _PWMSpEventMatchInterrupt(void) {
     IFS3bits.PSEMIF = 0;
+    if (checking) { check_step(); return; }
     // Runs at both ends of the up-down count. The duty written here takes effect at the
     // next end, so each half of the pulse gets its own sample (test/hw_double.c).
     int16_t d = step(), h = (d + 1) >> 1;
@@ -47,6 +63,8 @@ static void pwm_init(void) {
     PDC2 = HALF / 2; PDC3 = HALF / 2;
     DTR2 = DTR3 = ALTDTR2 = ALTDTR3 = DEAD_TICKS;
     FCLCON2 = 3; FCLCON3 = 3;
+    TRGCON2 = 0x1000;                           // for the speaker check: only while counting up
+    TRIG2 = HALF / 2;
     SEVTCMP = 0;
     PTCONbits.SEIEN = 1;
     PTCONbits.PTEN = 1;
@@ -75,20 +93,21 @@ static void adc_init(void) {
     AD1CON1bits.ADON = 1;
 }
 
+static uint8_t adc_ch, adc_skip = 1;
+
 // Never waits. Alternates between the two inputs, each averaged over about 64 readings.
 static void adc_poll(void) {
-    static uint8_t ch, skip = 1;
     static uint16_t amps_x64, volts_x64;
     if (!AD1CON1bits.DONE) return;
     uint16_t v = ADC1BUF0;
     AD1CON1bits.DONE = 0;
-    if (skip) { skip = 0; return; }             // first reading after switching inputs
-    if (ch) volts_x64 += v - (volts_x64 >> 6); else amps_x64 += v - (amps_x64 >> 6);
+    if (adc_skip) { adc_skip = 0; return; }             // first reading after switching inputs
+    if (adc_ch) volts_x64 += v - (volts_x64 >> 6); else amps_x64 += v - (amps_x64 >> 6);
     supply_mv = (volts_x64 >> 6) * SUPPLY_NUM;
     amps_now = amps_x64 >> 6;
-    ch ^= 1;
-    AD1CHS0 = ch ? 6 : 1;
-    skip = 1;
+    adc_ch ^= 1;
+    AD1CHS0 = adc_ch ? 6 : 1;
+    adc_skip = 1;
 }
 
 static void amp_off(uint8_t why) {
@@ -122,6 +141,92 @@ static void amp_on(void) {
     IEC3bits.PSEMIE = 1;
     LATB = (LATB & ~3) | 2;
     state = ON;
+}
+
+static uint8_t check_fail;                      // 1 = stop asked, 2 = too much current, 3 = no readings
+static uint8_t leave;                           // the loader was called meanwhile
+
+static uint32_t check_sum(uint16_t n) {         // n readings, 20,000 per second
+    uint32_t sum = 0;
+    for (uint16_t i = 0; i < n + 4 && !check_fail; i++) {
+        uint16_t t0 = TMR1;
+        while (!IFS0bits.AD1IF) if ((uint16_t)(TMR1 - t0) > 2344) { check_fail = 3; return 0; }
+        IFS0bits.AD1IF = 0;
+        uint16_t v = ADC1BUF0;
+        if (i >= 4) sum += v;
+    }
+    ClrWdt();
+    return sum;
+}
+
+static void check_wait(uint16_t base) {         // 0.6 s for the output to settle
+    for (int i = 0; i < 60 && !check_fail; i++) {
+        uint8_t d[8], n;
+        uint16_t id = can_receive(d, &n);
+        if (id == ID_CMD && n && d[0] == 1) leave = check_fail = 1;
+        if (id == ID_CTRL && n && d[0] == 3) check_fail = 1;
+        ms(9);
+        if (check_sum(16) / 16 > base + 400u) check_fail = 2;       // about 20 A
+    }
+}
+
+static void check_send(uint8_t index, uint16_t v) {
+    uint8_t d[8] = {CHECKING | PROTOCOL, index, (uint8_t)v, (uint8_t)(v >> 8),
+                    (uint8_t)supply_mv, (uint8_t)(supply_mv >> 8), 0, 0};
+    can_send(ID_STAT, d);
+}
+
+// Puts a sixth of the supply on the speaker, first one way, then the other, and reads the
+// current late in each pulse, when the switching noise is gone. canplay.py does the maths.
+// About 3 s. Index 0: at rest, 1-5 and 6-10: five moments each way, x 16. 250 up: failed.
+static void check_speaker(void) {
+    static const uint16_t before[5] = {80, 120, 180, 240, 300};     // x 8.3 ns
+    if (supply_mv < 9000 || supply_mv > 15000) { check_send(250, 0); return; }
+    check_fail = 0;
+    check_target = 0; smooth1 = smooth2 = 0;
+    AD1CON1bits.ADON = 0;
+    AD1CON1 = 0x0434;                           // 12 bits, started by PWM2's trigger
+    AD1CON3 = 7;
+    AD1CHS0 = 1;
+    AD1CON1bits.ADON = 1;
+    driver(1);
+    ms(100);
+    force(1);
+    ms(5);
+    checking = 1;
+    LATB |= 3;
+    IFS3bits.PSEMIF = 0;
+    IEC3bits.PSEMIE = 1;
+    ms(50);
+    IFS0bits.AD1IF = 0;
+    uint32_t rest = check_sum(1024);
+    check_send(0, (uint16_t)(rest / 64));
+    for (int way = 0; way < 2 && !check_fail; way++) {
+        TRIG2 = HALF / 2;
+        check_target = way ? -HALF / 6 : HALF / 6;
+        check_wait((uint16_t)(rest / 1024));
+        if (way) check_wait((uint16_t)(rest / 1024));
+        for (int i = 0; i < 5 && !check_fail; i++) {
+            TRIG2 = HALF / 6 + DEAD_TICKS / 2 - before[i];
+            uint32_t v = check_sum(1024);
+            if (!check_fail) check_send((uint8_t)(1 + 5 * way + i), (uint16_t)(v / 64));
+        }
+    }
+    TRIG2 = HALF / 2;
+    check_target = 0;
+    if (check_fail < 2) ms(600);
+    IEC3bits.PSEMIE = 0;
+    checking = 0;
+    force(check_fail < 2 ? 1 : 0);
+    ms(5);
+    force(0);
+    driver(0);
+    PDC2 = HALF / 2; PDC3 = HALF / 2;
+    LATB &= ~3;
+    adc_ch = 0; adc_skip = 1;
+    adc_init();
+    check_send(check_fail ? 250 + check_fail : 11, 0);
+    if (leave) enter_loader();
 }
 
 static void report(void) {
@@ -159,6 +264,7 @@ int main(void) {
             if (n == 3 && (d[0] == 1 || d[0] == 2)) peak_mv = d[1] | (uint16_t)d[2] << 8;
             if (d[0] == 1 && state != ON) { amp_on(); last = TMR1; }
             if (d[0] == 3) amp_off(OFF);
+            if (d[0] == 4 && state != ON) { state = OFF; check_speaker(); last = TMR1; }
         } else if (id == ID_CMD && n && d[0] == 1) {
             amp_off(OFF);
             enter_loader();

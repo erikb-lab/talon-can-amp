@@ -5,9 +5,11 @@
   canplay.py live                 adds a "Talon Amp" output to the PC and plays what is sent there
   canplay.py tone HZ              a sine, 5 s
   canplay.py info                 supply voltage and state, no sound
+  canplay.py check                rough speaker resistance, 3 s, almost silent
 
   --khz K      highest pitch to send, default and at most 18
-  --watts W    peak power into 6 ohm, default 0.1. The Talon itself stops at 60.
+  --ohms R     speaker resistance, default 6; see check
+  --watts W    peak power into that, default 0.1. The Talon itself stops at 60.
 """
 import argparse
 import ctypes
@@ -29,7 +31,10 @@ RATE, OHMS, MAX_WATTS = 40000, 6, 60
 KHZ, MAX_KHZ = 18.0, 18.0
 SAMPLES = 7                         # per CAN frame, see codec.h
 TARGET = 900                        # frames to keep in the Talon's buffer of 1024
-STATES = ["off", "playing", "SWITCHED OFF: too much current, check for a short", "supply voltage out of range"]
+STATES = ["off", "playing", "SWITCHED OFF: too much current, check for a short", "supply voltage out of range",
+          "checking the speaker"]
+CHECKING = 4
+CHECK_MOMENTS = [80 / 120, 120 / 120, 180 / 120, 240 / 120, 300 / 120]     # us before the pulse ends, see amp.c
 
 
 class Status:
@@ -40,8 +45,26 @@ class Status:
         self.state, self.fill = s & 15, self.frames * SAMPLES       # fill in samples
 
 
-def peak_mv(watts):
-    return round(math.sqrt(2 * watts * OHMS) * 1000)
+def peak_mv(watts, ohms=OHMS):
+    return min(65535, round(math.sqrt(2 * watts * ohms) * 1000))
+
+
+def speaker_ohms(readings, supply_mv):
+    """readings: amp.c's 11 current readings. Returns ohms, or None if nothing is connected.
+
+    Rough, 10-15 %. Scale from two speakers in series, 7.9 ohm by meter, on 12 V (PLAN_ohms.md).
+    """
+    x = [-t for t in CHECK_MOMENTS]
+    mean = sum(x) / 5
+    way = []
+    for first in (1, 6):
+        y = [readings[first + i] - readings[0] for i in range(5)]
+        slope = sum((a - mean) * (b - sum(y) / 5) for a, b in zip(x, y)) / sum((a - mean) ** 2 for a in x)
+        # The coil makes the current rise during the pulse: its average is at the middle.
+        way.append(sum(y) / 5 + slope * (-500 / 120 - mean))
+    supply = supply_mv / 12000
+    current = sum(way) / 2 - 0.68 * supply              # 0.68: what it reads with nothing connected
+    return 28.7 * supply / current if current > 0.8 * supply else None
 
 
 class Encoder:
@@ -82,8 +105,8 @@ def frames_to_send(frames):
 
 
 class Player:
-    def __init__(self, bus):
-        self.bus = bus
+    def __init__(self, bus, ohms=OHMS):
+        self.bus, self.ohms = bus, ohms
 
     def status(self, timeout=0.5):
         d = self.bus.recv(timeout)
@@ -97,7 +120,7 @@ class Player:
 
     def play(self, read, watts, note=lambda s: None):
         """read(n) returns up to n bytes of 16-bit mono samples, b"" at the end."""
-        level, encode, unit = struct.pack("<H", peak_mv(watts)), Encoder(), 2 * SAMPLES
+        level, encode, unit = struct.pack("<H", peak_mv(watts, self.ohms)), Encoder(), 2 * SAMPLES
         if not self.latest():
             raise canload.LoaderError("no answer: is amp.hex running? (canload.py load build/amp.hex)")
         self.bus.send(ID_CTRL, b"\x01" + level)
@@ -134,7 +157,32 @@ class Player:
             self.stop()
 
     def set_watts(self, watts):
-        self.bus.send(ID_CTRL, b"\x02" + struct.pack("<H", peak_mv(watts)))
+        self.bus.send(ID_CTRL, b"\x02" + struct.pack("<H", peak_mv(watts, self.ohms)))
+
+    def check(self, tick=lambda: None):
+        """Rough speaker resistance in ohms, None if nothing is connected."""
+        if not self.latest():
+            raise canload.LoaderError("the Talon is not answering")
+        self.bus.send(ID_CTRL, b"\x04")
+        got, quiet = {}, 0
+        while True:
+            tick()
+            s = self.status(0.1)
+            quiet = 0 if s else quiet + 1
+            if quiet > 25:
+                raise canload.LoaderError("the Talon stopped answering during the check")
+            if not s or s.state != CHECKING:
+                continue
+            if s.underruns >= 250:
+                raise canload.LoaderError(["speaker check needs a 9 to 15 V supply, this is "
+                                           f"{s.supply_mv / 1000:.1f} V", "speaker check stopped",
+                                           "too much current: check for a short", "speaker check got no readings"]
+                                          [min(s.underruns - 250, 3)])
+            if s.underruns == 11:
+                if len(got) != 11:
+                    raise canload.LoaderError("speaker check lost some readings, try again")
+                return speaker_ohms(got, s.supply_mv)
+            got[s.underruns] = s.frames / 16
 
     def stop(self):
         """Fade out, and wait until the outputs are off so that a new start is not confused."""
@@ -222,9 +270,10 @@ def open_source(kind, what=None, seconds=None, start=0.0, khz=KHZ):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("action", choices=["play", "live", "tone", "info"])
+    ap.add_argument("action", choices=["play", "live", "tone", "info", "check"])
     ap.add_argument("what", nargs="?")
     ap.add_argument("--watts", type=float, default=0.1)
+    ap.add_argument("--ohms", type=float, default=OHMS)
     ap.add_argument("--khz", type=float, default=KHZ)
     ap.add_argument("--channel", default="can0")
     ap.add_argument("--seconds", type=float, help="stop after this long")
@@ -234,17 +283,23 @@ def main():
     if not 0 < args.watts <= MAX_WATTS:
         ap.error(f"--watts must be above 0 and at most {MAX_WATTS}")
 
+    if not 1.5 <= args.ohms <= 32:
+        ap.error("--ohms must be 1.5 to 32")
     if not 1 <= args.khz <= MAX_KHZ:
         ap.error(f"--khz must be 1 to {MAX_KHZ:g}")
 
     bus = canload.CanBus(args.channel, reply_id=ID_STAT)
-    player, close, sink = Player(bus), lambda: None, None
+    player, close, sink = Player(bus, args.ohms), lambda: None, None
     try:
         if args.action == "info":
             s = player.latest()
             if not s:
                 raise canload.LoaderError("no answer: is amp.hex running?")
             print(f"{STATES[s.state]}, supply {s.supply_mv / 1000:.2f} V, current reading {s.amps}")
+            return
+        if args.action == "check":
+            r = player.check()
+            print(f"about {r:.1f} ohm" if r else "no speaker found")
             return
         if args.action == "live":
             sink = Sink()

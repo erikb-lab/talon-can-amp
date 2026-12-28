@@ -28,6 +28,17 @@ In the window, Space plays and pauses, Esc stops.
 `test/test_audio.py` runs the real sample code and player on the PC. `test/test_gui.py`
 drives the window's server with a simulated controller.
 
+## How hard to push a speaker
+
+- In the window, pick a size: small 5 W (the default), medium 20 W, big 60 W. That is the most
+  the slider gives. Go by the speaker's own rating, and lower if it sounds strained.
+- "Check speaker" (`canplay.py check`) measures its resistance in about 3 s, almost silently, so
+  that the watts are roughly right for that speaker. It notices when nothing is connected. It
+  cannot know how much power a speaker survives.
+- Rough: 10-15 %, calibrated on one controller with three speaker setups at 12 V, so it only
+  runs on 9 to 15 V. See [PLAN_ohms.md](PLAN_ohms.md). Without a check, 6 ohm is assumed; on the
+  command line pass `--ohms`.
+
 ## Sound path
 
 - The PWM switches at 20 kHz but takes a new duty for each half of the pulse, so the sample

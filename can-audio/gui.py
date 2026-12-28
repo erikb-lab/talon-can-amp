@@ -27,6 +27,7 @@ import canload  # canplay puts it on the path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MIN_WATTS, START_WATTS, MAX_UPLOAD = 0.05, 0.1, 1 << 30
+SIZES = {"small": 5, "medium": 20, "big": 60}          # W; small until told otherwise
 
 
 class DemoBus:
@@ -34,6 +35,7 @@ class DemoBus:
 
     def __init__(self):
         self.state, self.fill, self.at, self.next = 0, 0.0, time.monotonic(), 0.0
+        self.check = []
 
     def run(self):
         now = time.monotonic()
@@ -49,7 +51,11 @@ class DemoBus:
             time.sleep(0.13)
             self.state, self.fill = 1, 0.0
         elif data[0] == 3:
-            self.state = 0
+            self.state, self.check = 0, []
+        elif data[0] == 4:                              # readings of a 3.4 ohm speaker
+            self.check = [131.3, *[140.9 - 0.6 * t for t in canplay.CHECK_MOMENTS],
+                          *[142.9 - 0.6 * t for t in canplay.CHECK_MOMENTS], 0]
+            self.count = 0
 
     def send_many(self, arb, frames):
         for f in frames:
@@ -63,6 +69,10 @@ class DemoBus:
         time.sleep(max(0.0, self.next - now))
         self.next = max(self.next + 0.02, time.monotonic())
         self.run()
+        if self.check:
+            time.sleep(0.15)
+            v, self.count = self.check.pop(0), self.count + 1
+            return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | 4, self.count - 1, int(v * 16), 12000, 0, 0)
         return struct.pack("<BBHHBB", canplay.PROTOCOL << 4 | self.state, 0, int(self.fill / canplay.SAMPLES), 12380, 33, 33)
 
     def close(self):
@@ -87,6 +97,8 @@ class Engine(threading.Thread):
         self.talon, self.seen, self.error, self.error_id = None, 0.0, "", 0
         self.levels, self.level = collections.deque(), 0.0
         self.sink, self.khz = None, canplay.KHZ
+        self.size, self.ohms = "small", None            # None: not checked, 6 assumed
+        self.found = True                               # False: the last check found no speaker
 
     # Called from the web server
     def play(self, kind, what=None, start=0.0):
@@ -98,6 +110,34 @@ class Engine(threading.Thread):
             self.khz = khz
             if self.mode == "playing" and self.kind != "tone":
                 self.play(self.kind, self.what, self.pos if self.kind == "play" else 0.0)
+
+    def set_size(self, size):
+        with self.lock:
+            self.size = size
+            self.watts = min(self.watts, SIZES[size])
+
+    def check(self, player):
+        def tick():
+            with self.lock:
+                if self.change:
+                    player.stop()
+                    raise Changed
+        try:
+            with self.lock:
+                self.mode, self.kind, self.what, self.pos = "checking", None, None, 0.0
+            r = player.check(tick)
+            with self.lock:
+                self.found = r is not None
+                if r and r < 1.5:
+                    raise canload.LoaderError(f"about {r:.1f} ohm: too low for a speaker, check for a short")
+                self.ohms = r
+        except Changed:
+            return
+        except canload.LoaderError as e:
+            self.fail(str(e))
+        with self.lock:
+            if self.mode == "checking":
+                self.mode = "idle"
 
     def halt(self, pause):
         with self.lock:
@@ -128,7 +168,8 @@ class Engine(threading.Thread):
                 "talon": t and {"state": t.state, "volts": t.supply_mv / 1000, "gaps": t.underruns,
                                 "buffer": round(t.fill / canplay.RATE * 1000)},
                 # 92 % of the supply is the most the amp puts out
-                "clean": t and min(canplay.MAX_WATTS, (t.supply_mv / 1000 * 0.92) ** 2 / 2 / canplay.OHMS),
+                "clean": t and min(canplay.MAX_WATTS, (t.supply_mv / 1000 * 0.92) ** 2 / 2 / (self.ohms or canplay.OHMS)),
+                "size": self.size, "ohms": self.ohms and round(self.ohms, 1), "found": self.found,
             }
 
     # The engine itself
@@ -160,6 +201,9 @@ class Engine(threading.Thread):
                 self.talon, self.seen = s, time.monotonic()
             return
         kind, what, start = job
+        if kind == "check":
+            return self.check(player)
+        player.ohms = self.ohms or canplay.OHMS
         track = self.track(what) if kind == "play" else None
         if kind == "play" and not track:
             return
@@ -259,7 +303,7 @@ def handler(engine, folder, port, demo):
             self.end_headers()
             try:
                 while True:
-                    data = json.dumps({**engine.snapshot(), "demo": demo, "max": canplay.MAX_WATTS, "min": MIN_WATTS})
+                    data = json.dumps({**engine.snapshot(), "demo": demo, "max": SIZES[engine.size], "min": MIN_WATTS})
                     self.wfile.write(f"data: {data}\n\n".encode())
                     self.wfile.flush()
                     time.sleep(0.05)
@@ -313,6 +357,12 @@ def handler(engine, folder, port, demo):
                 if not 40 <= hz <= 18000:
                     raise ValueError("tone must be 40 to 18000 Hz")
                 engine.play("tone", hz)
+            elif what == "size":
+                if q["size"] not in SIZES:
+                    raise ValueError("size must be small, medium or big")
+                engine.set_size(q["size"])
+            elif what == "check":
+                engine.play("check")
             elif what == "range":
                 khz = float(q["khz"])
                 if not 1 <= khz <= canplay.MAX_KHZ:
@@ -325,7 +375,7 @@ def handler(engine, folder, port, demo):
                 if not math.isfinite(w):
                     raise ValueError("bad volume")
                 with engine.lock:
-                    engine.watts = min(max(w, MIN_WATTS), canplay.MAX_WATTS)
+                    engine.watts = min(max(w, MIN_WATTS), SIZES[engine.size])
             elif what == "remove":
                 with engine.lock:
                     t = engine.track(int(q["id"]))

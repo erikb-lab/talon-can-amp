@@ -47,6 +47,22 @@ def run(samples, supply, mv, extra=0):
 
 t = np.arange(RATE) / RATE
 
+# Speaker check: the readings really taken on 2026-12-28 must give the speakers' ohms.
+def recorded(name):
+    import json
+    runs = [r for r in json.load(open(os.path.join(HERE, f"ohms_{name}.json")))["runs"] if r["mv"] == 2000]
+    rows = [np.mean([r["row"][1:6] for r in runs if r["sign"] == s], 0) for s in (1, -1)]
+    return p.speaker_ohms([131.3, *(131.3 + rows[0]), *(131.3 + rows[1])], 12000)
+
+
+for name, low, high in (("4ohm", 3.1, 4.0), ("35", 3.5, 4.5), ("series74", 7.4, 8.6), ("series11", 7.4, 8.6)):
+    r = recorded(name)
+    assert low < r < high, (name, r)
+    print(f"ok speaker check, {name}: {r:.1f} ohm")
+assert recorded("open") is None
+assert p.peak_mv(1, 6) == 3464 and p.peak_mv(1, 3) == 2449
+print("ok speaker check, nothing connected: says so")
+
 # Volume limit: whatever is asked, on any supply, never above 60 W into 6 ohm.
 worst = 0
 loud = np.concatenate([np.tile([32767, -32768], 4000), np.full(6000, 32767), np.full(6000, -32768)])

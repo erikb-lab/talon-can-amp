@@ -84,6 +84,12 @@ h1 { font-size: 30px; font-weight: 900; letter-spacing: -.03em; margin-right: au
   transition: border-radius .4s var(--spring); }
 .tones button[aria-pressed=true] { border-radius: 16px; background: var(--on-hero); color: var(--hero); }
 
+.spk { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; margin-top: 14px; }
+.spk button { height: 48px; padding: 0 18px; border-radius: 10px; font-weight: 800; background: color-mix(in srgb, var(--on-second) 12%, transparent); transition: border-radius .4s var(--spring), padding .4s var(--spring); }
+.spk button[aria-pressed=true] { border-radius: 24px; padding: 0 24px; background: var(--on-second); color: var(--second); }
+.spk .check { margin-left: auto; border-radius: 24px; background: var(--third); color: var(--on-third); }
+.spk .check:disabled { opacity: .5; cursor: default; }
+
 .vol { grid-area: vol; background: var(--second); color: var(--on-second); border-radius: 48px; padding: 24px 32px 26px; }
 .vol .top { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 .vol output { font-size: 72px; font-weight: 900; letter-spacing: -.05em; line-height: 1; font-variant-numeric: tabular-nums; }
@@ -122,6 +128,10 @@ body.drop aside { outline: 6px dashed var(--primary); outline-offset: -12px; }
   body { height: 100vh; }
   .hero, aside { min-height: 0; }
   .hero { padding-block: 28px; }
+  .title { font-size: clamp(36px, min(6.2vw, 6.4vh), 96px); }
+  .title.long { font-size: clamp(28px, min(4vw, 4.6vh), 60px); }
+  .slider { height: clamp(60px, 9.5vh, 88px); }
+  .vol { padding-block: 20px; }
 }
 @media (max-width: 900px) {
   body { grid-template: "bar" auto "hero" auto "vol" auto "side" auto / minmax(0, 1fr); padding: 12px; }
@@ -177,6 +187,9 @@ body.drop aside { outline: 6px dashed var(--primary); outline-offset: -12px; }
   <div class="top"><output id="watts">1 W</output><div class="hint" id="hint"></div></div>
   <div class="slider"><div class="on"></div><div class="off"></div><div class="limit" hidden></div><div class="bar"></div>
     <input class="over" id="vol" type="range" min="0" max="1000" step="1" aria-label="Volume in watts"><div class="ring"></div></div>
+  <div class="spk" role="group" aria-label="Speaker size">
+    <button data-size="small">Small, 5 W</button><button data-size="medium">Medium, 20 W</button><button data-size="big">Big, 60 W</button>
+    <button class="check" id="check">Check speaker</button></div>
 </section>
 
 <aside>
@@ -209,7 +222,7 @@ async function api(path, args = {}, body) {
 }
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const active = () => S && S.mode === "playing";
-const mine = () => S && S.mode !== "idle" && S.kind === view;
+const mine = () => S && S.mode !== "idle" && S.mode !== "checking" && S.kind === view;
 const current = () => S && S.kind === "play" && S.mode !== "idle" ? S.tracks.find(t => t.id === S.what) : null;
 
 // Volume: equal steps of the slider are equal steps in loudness
@@ -273,6 +286,9 @@ addEventListener("keydown", e => {
 
 document.querySelectorAll("[data-khz]").forEach(b => b.onclick = () => api("range", {khz: b.dataset.khz}));
 
+document.querySelectorAll("[data-size]").forEach(b => b.onclick = () => { volHeld = 0; api("size", {size: b.dataset.size}); });
+$("check").onclick = () => api(S && S.mode === "checking" ? "stop" : "check");
+
 // Adding files
 async function add(files) {
   let n = 0;
@@ -322,7 +338,7 @@ function render() {
   else { title = "Play something loud"; sub = "Add music to start"; }
   put("title", title); put("sub", sub);
   $("title").classList.toggle("long", title.length > 24 || view === "live");
-  $("play").disabled = !t || (view === "play" && !S.tracks.length);
+  $("play").disabled = !t || S.mode === "checking" || (view === "play" && !S.tracks.length);
   $("play").setAttribute("aria-label", on ? view === "play" ? "Pause" : "Stop" : "Play");
   $("glyph").setAttribute("d", on ? view === "play" ? PAUSE : STOP : PLAY);
   const seekable = !!c && view === "play";
@@ -336,9 +352,12 @@ function render() {
   $("demo").hidden = !S.demo;
   $("volts").hidden = !t; if (t) put("volts", `${t.volts.toFixed(1)} V`);
   $("gaps").hidden = !(t && t.gaps && S.mode === "playing"); if (t) put("gaps", `${t.gaps} gaps`);
-  put("state", !t ? "Amp not answering" : ["Ready", "Playing", "Tripped: check for a short", "Supply out of range"][t.state]);
-  $("state").className = `chip ${!t || t.state > 1 ? "bad" : "ok"}`;
+  put("state", S.mode === "checking" ? "Checking speaker" : !t ? "Amp not answering" : ["Ready", "Playing", "Tripped: check for a short", "Supply out of range", "Checking speaker"][t.state]);
+  $("state").className = `chip ${S.mode !== "checking" && (!t || t.state === 2 || t.state === 3) ? "bad" : "ok"}`;
   if (Date.now() - volHeld > 600) { const v = Math.round(toPos(S.watts)); $("vol").value = v; drawVolume(v); }
+  document.querySelectorAll("[data-size]").forEach(b => b.setAttribute("aria-pressed", b.dataset.size === S.size));
+  put("check", S.mode === "checking" ? "Checking…" : !S.found ? "No speaker found" : S.ohms ? `About ${S.ohms < 10 ? S.ohms.toFixed(1) : Math.round(S.ohms)} Ω` : "Check speaker");
+  $("check").disabled = !t && S.mode !== "checking" || S.mode === "playing";
   drawList();
   if (lastError !== null && S.errorId !== lastError && S.error) snack(S.error);
   lastError = S.errorId;

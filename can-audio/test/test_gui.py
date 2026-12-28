@@ -57,10 +57,25 @@ try:
     assert snap()["mode"] == "idle"
     print("ok starts silent at 0.1 W, refuses other web pages")
 
-    for ask, got in ((500, 60), (-3, 0.05), (2, 2)):
+    assert snap()["size"] == "small"
+    for ask, got in ((500, 5), (-3, 0.05), (2, 2)):
         assert call("POST", f"/api/volume?watts={ask}")[0] == 200 and snap()["watts"] == got
     assert call("POST", "/api/volume?watts=nan")[0] == 400 and snap()["watts"] == 2
-    print("ok volume stays between 0.05 and 60 W")
+    call("POST", "/api/size?size=big"); call("POST", "/api/volume?watts=500")
+    assert snap()["watts"] == 60 and snap()["max"] == 60
+    call("POST", "/api/size?size=medium")
+    assert snap()["watts"] == 20                        # a smaller speaker turns it down at once
+    assert call("POST", "/api/size?size=huge")[0] == 400
+    call("POST", "/api/size?size=small"); call("POST", "/api/volume?watts=2")
+    print("ok volume stays within the speaker size")
+
+    call("POST", "/api/check")
+    until("checks", lambda s: s["mode"] == "checking")
+    s = until("finds the speaker", lambda s: s["mode"] == "idle" and s["ohms"])
+    assert 3 < s["ohms"] < 4 and s["found"] and s["errorId"] == 0, s
+    call("POST", "/api/check"); until("checks again", lambda s: s["mode"] == "checking")
+    call("POST", "/api/stop"); until("check can be stopped", lambda s: s["mode"] == "idle", 2)
+    print("ok speaker check")
 
     wav = os.path.join(tempfile.mkdtemp(), "a.wav")
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=3", wav], check=True)

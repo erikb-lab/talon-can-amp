@@ -3,7 +3,8 @@ use crate::can::*;
 use crate::codec::{Codec, SAMPLES};
 use crate::flash::{self, Image};
 use crate::log;
-use crate::sound::{self, Band, Got, Output, Song, Source, Tone};
+use crate::sound::{self, Got, Output, Song, Source, Tone};
+use crate::tune::{HIGH, Tuner, Tuning};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,11 +35,12 @@ impl Size {
             _ => 60.0,
         }
     }
-    fn band(self) -> Band {
+    /// Before the user changes anything.
+    pub fn tuning(self) -> Tuning {
         match self {
-            Size::Full => Band::Full,
-            Size::Sub => Band::Sub,
-            _ => Band::Normal,
+            Size::Full => Tuning::new(10.0, HIGH.1), // 10 Hz only removes what is not sound
+            Size::Sub => Tuning::new(20.0, 120.0),
+            _ => Tuning::new(40.0, HIGH.1),
         }
     }
 }
@@ -97,6 +99,7 @@ pub struct Shared {
     pub amps: f32,
     pub size: Size,
     pub speaker: Speaker,
+    tunings: [Tuning; 5], // for each Size its own
     pub tracks: Vec<Track>,
     next_id: u32,
     status: Option<(Status, Instant)>,
@@ -165,9 +168,18 @@ impl Shared {
             self.pos = 0.0;
         }
     }
+    pub fn tuning(&self) -> Tuning {
+        self.tunings[self.size as usize]
+    }
     fn save(&self) {
         let Some(path) = &self.settings else { return };
-        let text = serde_json::json!({"khz": self.khz, "amps": self.amps}).to_string();
+        let tunings: serde_json::Map<_, _> = Size::ALL
+            .iter()
+            .map(|z| (z, self.tunings[*z as usize]))
+            .filter(|(z, t)| *t != z.tuning())
+            .map(|(z, t)| (format!("{z:?}"), serde_json::json!({"low": t.low, "high": t.high, "bands": t.bands, "punch": t.punch})))
+            .collect();
+        let text = serde_json::json!({"khz": self.khz, "amps": self.amps, "tuning": tunings}).to_string();
         let new = path.with_extension("new");
         let _ = std::fs::create_dir_all(path.parent().unwrap());
         let _ = std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, path));
@@ -204,6 +216,11 @@ impl Engine {
             amps: number("amps", AMPS.0, AMPS.1).unwrap_or(8.0),
             size: Size::Small, // the speaker may be another one than last time: always start small
             speaker: Speaker::Unknown,
+            tunings: Size::ALL.map(|z| {
+                let (t, v) = (z.tuning(), &saved["tuning"][format!("{z:?}")]);
+                let read = |v: &serde_json::Value, or: f32| v.as_f64().map_or(or, |v| v as f32);
+                Tuning { low: read(&v["low"], t.low), high: read(&v["high"], t.high), bands: std::array::from_fn(|i| read(&v["bands"][i], 0.0)), punch: read(&v["punch"], 0.0) }.sane()
+            }),
             tracks: vec![],
             next_id: 1,
             status: None,
@@ -260,6 +277,12 @@ impl Engine {
         let mut s = self.lock();
         s.amps = (a.clamp(AMPS.0, AMPS.1) * 10.0).round() / 10.0;
     }
+    /// For the current speaker size; heard at once.
+    pub fn set_tuning(&self, t: Tuning) {
+        let mut s = self.lock();
+        let size = s.size as usize;
+        s.tunings[size] = t.sane();
+    }
     /// Not on every step of a slider: when it is let go.
     pub fn save(&self) {
         self.lock().save();
@@ -275,18 +298,16 @@ impl Engine {
     pub fn set_size(&self, size: Size) {
         let mut s = self.lock();
         let deep = |z| matches!(z, Size::Full | Size::Sub);
-        let (old, other) = (s.size, s.size == Size::Sub || size == Size::Sub);
+        let old = s.size;
         s.size = size;
         s.watts = s.watts.min(size.watts());
         if size == old || !(deep(size) || deep(old)) {
             return;
         }
         s.watts = START_WATTS; // other bass: start low again
-        if other {
-            s.speaker = Speaker::Unknown; // probably another speaker
-        }
+        // The last speaker check stays valid until the next one.
         match (s.mode, s.what) {
-            (Mode::Playing, Some(What::Tone(_))) | (Mode::Checking, _) => s.halt(false),
+            (Mode::Playing, Some(What::Tone(_))) => s.halt(false),
             _ => s.restart(),
         }
     }
@@ -500,7 +521,7 @@ impl Engine {
     }
 
     fn run_play(&self, bus: &mut dyn Bus, what: What, from: f64) -> Res<()> {
-        let (path, khz, band, size) = {
+        let (path, khz, size) = {
             let mut s = self.lock();
             let path = match what {
                 What::Song(id) => match s.tracks.iter().find(|t| t.id == id) {
@@ -512,10 +533,10 @@ impl Engine {
             (s.mode, s.what, s.pos) = (Mode::Playing, Some(what), from);
             s.now_watts = s.watts.min(START_WATTS); // always come up gently
             s.levels.clear();
-            (path, s.khz, s.size.band(), s.size)
+            (path, s.khz, s.size)
         };
         let mut source: Box<dyn Source> = match what {
-            What::Song(_) => Box::new(Song::new(path, from, khz, band)),
+            What::Song(_) => Box::new(Song::new(path, from, khz)),
             What::Tone(hz) => {
                 let (low, high) = match size {
                     Size::Sub => (20.0, 120.0),
@@ -528,7 +549,7 @@ impl Engine {
                 Box::new(Tone::new(hz as f64, 5.0))
             }
             What::Live => match &*self.output {
-                Some(o) => Box::new(o.listen(khz, band)),
+                Some(o) => Box::new(o.listen(khz)),
                 None => return talon("There is no Talon Amp output on this PC"),
             },
         };
@@ -576,6 +597,7 @@ impl Engine {
         on(s)?;
 
         let (mut codec, mut pcm, mut sent, mut ended) = (Codec::default(), Vec::<i16>::new(), 0usize, false);
+        let (mut tuner, mut raw) = (Tuner::new(self.lock().tuning()), Vec::<f32>::new());
         while !ended {
             let now = on(self.latest(bus)?)?;
             let wish = {
@@ -586,6 +608,7 @@ impl Engine {
                 s.pos = from + sent.saturating_sub(now.fill()) as f64 / RATE as f64;
                 // Down at once, up gradually: a slip on the slider cannot blast.
                 s.now_watts = s.watts.min(s.now_watts * 1.06 + 0.002);
+                tuner.goal = s.tuning();
                 (s.amps, s.now_watts)
             };
             if wish.0 != amps {
@@ -602,16 +625,19 @@ impl Engine {
                 continue;
             }
             let before = pcm.len();
-            match source.read(want, &mut pcm) {
+            raw.clear();
+            match source.read(want, &mut raw) {
                 Got::Some => {}
                 Got::End => {
                     ended = true;
-                    pcm.resize(pcm.len().next_multiple_of(SAMPLES), 0);
+                    // The last 2 ms are still in the limiter; and only whole frames can go.
+                    raw.resize((before + 80).next_multiple_of(SAMPLES) - before, 0.0);
                 }
                 Got::NotYet if now.frames as usize >= FLOOR => continue,
-                Got::NotYet => pcm.resize(before + want.min((FLOOR - now.frames as usize) * SAMPLES), 0),
+                Got::NotYet => raw.resize(want.min((FLOOR - now.frames as usize) * SAMPLES), 0.0),
             }
-            let new = &pcm[before.min(pcm.len())..];
+            tuner.run(&raw, &mut pcm);
+            let new = &pcm[before..];
             let peak = new.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
             let heard = Instant::now() + Duration::from_secs_f64((now.fill() + before) as f64 / RATE as f64);
             self.lock().levels.push_back((heard, peak));
@@ -741,7 +767,8 @@ mod tests {
         until("check", 4.0, || matches!(e.lock().speaker, Speaker::Ohms(r) if (r - 4.0).abs() < 0.1));
         until("idle", 1.0, || e.lock().mode == Mode::Idle);
         e.set_size(Size::Sub);
-        assert!(e.lock().watts == START_WATTS && e.lock().speaker == Speaker::Unknown);
+        assert!(e.lock().watts == START_WATTS && matches!(e.lock().speaker, Speaker::Ohms(_)), "the check is kept");
+        assert!((e.lock().load() - 4.0).abs() < 0.1);
         e.play(What::Tone(1000.0), 0.0);
         until("no high tones on a sub", 1.0, || e.lock().error.is_some());
         e.play(What::Tone(40.0), 0.0);
@@ -752,9 +779,14 @@ mod tests {
             e.set_amps(ask);
             assert_eq!(e.lock().amps, got);
         }
+        let mut t = e.lock().tuning();
+        (t.bands[1], t.low) = (7.5, 55.0);
+        e.set_tuning(t);
+        e.set_size(Size::Full);
+        assert_eq!(e.lock().tuning(), Size::Full.tuning());
         e.save();
         let again = demo(Some(file));
-        assert!(again.lock().amps == 12.5 && again.lock().size == Size::Small && again.lock().watts == START_WATTS);
+        assert!(again.lock().amps == 12.5 && again.lock().size == Size::Small && again.lock().watts == START_WATTS && again.lock().tuning() == t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,6 +1,7 @@
 //! The window, in the style of Material 3 Expressive. Everything is painted here; no web page.
 use crate::can::State;
 use crate::engine::*;
+use crate::tune::{BANDS, HIGH, LOW, MOST_DB};
 use eframe::egui::{epaint::{Mesh, text::VariationCoords}, text::{LayoutJob, TextWrapping}, *};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -198,6 +199,7 @@ struct App {
     engine: Engine,
     demo: bool,
     view: View,
+    tuning: bool, // the side shows the tuning instead of the list
     tone: f32,
     adding: Arc<AtomicUsize>,
     seek: Option<f32>, // while the position is dragged
@@ -228,7 +230,7 @@ pub fn run(engine: Engine, demo: bool, files: Vec<PathBuf>) -> eframe::Result {
                 list.insert(0, name.into());
             }
             cc.egui_ctx.set_fonts(fonts);
-            let app = App { engine, demo, view: View::Files, tone: 200.0, adding: Default::default(), seek: None, shape: [0.0; 2], spin: 0.0, phase: 0.0, level: 0.0 };
+            let app = App { engine, demo, view: View::Files, tuning: false, tone: 200.0, adding: Default::default(), seek: None, shape: [0.0; 2], spin: 0.0, phase: 0.0, level: 0.0 };
             app.add(files, &cc.egui_ctx);
             Ok(Box::new(app))
         }),
@@ -460,7 +462,7 @@ impl eframe::App for App {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let r = Rect::from_min_size(ui.max_rect().min + vec2(12.0, 12.0), vec2(all.width() - 24.0, 0.0));
                 let mut y = self.header(ui, c, &mut s, r);
-                for (part, h) in [(0, 520.0), (1, 262.0), (2, 460.0)] {
+                for (part, h) in [(0, 520.0), (1, 262.0), (2, if self.tuning { 640.0 } else { 460.0 })] {
                     let card = Rect::from_min_size(pos2(r.left(), y + 12.0), vec2(r.width(), h));
                     match part {
                         0 => self.hero(ui, c, &s, card),
@@ -728,8 +730,10 @@ impl App {
         let w = line(ui, pos2(i.left(), i.top() + 30.0), Align2::LEFT_CENTER, &watts(s.watts), heavy(62.0), c.on_second, 260.0);
         let mut hint = match s.size {
             Size::Full => "Deep bass included. ".to_string(),
-            Size::Sub if s.speaker == Speaker::Unknown => "Not checked, assuming 2 Ω. Only 20 to 120 Hz. ".into(),
-            Size::Sub => "Only 20 to 120 Hz. ".into(),
+            Size::Sub => {
+                let t = s.tuning();
+                format!("{}Only {:.0} to {:.0} Hz. ", if s.speaker == Speaker::Unknown { "Not checked, assuming 2 Ω. " } else { "" }, t.low, t.high)
+            }
             _ => String::new(),
         };
         if let Some(w) = clean {
@@ -769,7 +773,16 @@ impl App {
     fn side(&mut self, ui: &mut Ui, c: &Palette, s: &Shared, r: Rect) {
         ui.painter().rect_filled(r, 44, c.container);
         let i = r.shrink(18.0);
-        line(ui, pos2(i.left() + 12.0, i.top() + 24.0), Align2::LEFT_CENTER, "Up next", heavy(32.0), c.on, i.width() - 20.0);
+        let items = [("Up next", None, !self.tuning), ("Tuning", None, self.tuning)];
+        if let (Some(n), _) = choice(ui, "side", i.min, 46.0, 18.0, i.width(), &items, (c.high, c.on), (c.on, c.container), true) {
+            self.tuning = n == 1;
+        }
+        if self.tuning {
+            let card = i.with_min_y(i.bottom() - 100.0);
+            self.battery(ui, c, s, card);
+            self.tune(ui, c, s, Rect::from_min_max(pos2(i.left(), i.top() + 58.0), pos2(i.right(), card.top() - 12.0)));
+            return;
+        }
 
         let add = i.with_min_y(i.bottom() - 66.0);
         let n = self.adding.load(Relaxed);
@@ -778,29 +791,8 @@ impl App {
             self.pick(ui.ctx());
         }
 
-        // Battery limit
         let card = Rect::from_min_max(pos2(i.left(), add.top() - 112.0), pos2(i.right(), add.top() - 12.0));
-        ui.painter().rect_filled(card, 28, c.high);
-        let k = card.shrink2(vec2(20.0, 12.0));
-        let y = k.top() + 15.0;
-        let w = line(ui, pos2(k.left(), y), Align2::LEFT_CENTER, "Battery limit", heavy(17.0), c.on, 160.0);
-        let v = line(ui, pos2(k.right(), y), Align2::RIGHT_CENTER, &format!("{} A", s.amps), heavy(25.0), c.on, 100.0);
-        if let Some(t) = s.talon().filter(|t| t.state == State::On) {
-            let room = k.width() - w - v - 20.0;
-            if t.amps > s.amps * 0.97 {
-                line(ui, pos2(k.left() + w + 10.0, y), Align2::LEFT_CENTER, "holding back", heavy(14.0), c.third, room);
-            } else {
-                line(ui, pos2(k.left() + w + 10.0, y), Align2::LEFT_CENTER, &format!("{:.1} A, {:.0} W", t.amps, t.amps * t.volts()), body(14.0), c.dim, room);
-            }
-        }
-        let (new, done) = slider(ui, Id::unique("amps"), k.with_min_y(k.bottom() - 40.0), to_part(s.amps, AMPS), 1.0, c.primary, c.third, "Most current from the battery", &format!("{} amps", s.amps));
-        if let Some(p) = new {
-            let a = from_part(p, AMPS);
-            self.engine.set_amps(if a >= 10.0 { a.round() } else { (a * 2.0).round() / 2.0 });
-        }
-        if done {
-            self.engine.save();
-        }
+        self.battery(ui, c, s, card);
 
         let list = Rect::from_min_max(pos2(i.left(), i.top() + 58.0), pos2(i.right(), card.top() - 12.0));
         if s.tracks.is_empty() {
@@ -845,5 +837,137 @@ impl App {
                 }
             }
         });
+    }
+
+    fn battery(&mut self, ui: &mut Ui, c: &Palette, s: &Shared, card: Rect) {
+        ui.painter().rect_filled(card, 28, c.high);
+        let k = card.shrink2(vec2(20.0, 12.0));
+        let y = k.top() + 15.0;
+        let w = line(ui, pos2(k.left(), y), Align2::LEFT_CENTER, "Battery limit", heavy(17.0), c.on, 160.0);
+        let v = line(ui, pos2(k.right(), y), Align2::RIGHT_CENTER, &format!("{} A", s.amps), heavy(25.0), c.on, 100.0);
+        if let Some(t) = s.talon().filter(|t| t.state == State::On) {
+            let room = k.width() - w - v - 20.0;
+            if t.amps > s.amps * 0.97 {
+                line(ui, pos2(k.left() + w + 10.0, y), Align2::LEFT_CENTER, "holding back", heavy(14.0), c.third, room);
+            } else {
+                line(ui, pos2(k.left() + w + 10.0, y), Align2::LEFT_CENTER, &format!("{:.1} A, {:.0} W", t.amps, t.amps * t.volts()), body(14.0), c.dim, room);
+            }
+        }
+        let (new, done) = slider(ui, Id::unique("amps"), k.with_min_y(k.bottom() - 40.0), to_part(s.amps, AMPS), 1.0, c.primary, c.third, "Most current from the battery", &format!("{} amps", s.amps));
+        if let Some(p) = new {
+            let a = from_part(p, AMPS);
+            self.engine.set_amps(if a >= 10.0 { a.round() } else { (a * 2.0).round() / 2.0 });
+        }
+        if done {
+            self.engine.save();
+        }
+    }
+
+    /// Ten bands over the curve they make, the cuts and the loudness.
+    fn tune(&mut self, ui: &mut Ui, c: &Palette, s: &Shared, r: Rect) {
+        let mut t = s.tuning();
+        let mut done = false;
+        const PRESETS: [(&str, [f32; 10]); 4] = [
+            ("Flat", [0.0; 10]),
+            ("Bass", [5.0, 6.0, 4.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            ("V shape", [5.0, 5.0, 3.0, 0.0, -2.0, -2.0, 0.0, 2.5, 4.0, 4.0]),
+            ("Voice", [-6.0, -4.0, 0.0, 2.0, 3.0, 3.0, 2.0, 1.0, 0.0, -2.0]),
+        ];
+        let items = PRESETS.map(|(n, b)| (n, None, b == t.bands));
+        if let (Some(n), _) = choice(ui, "preset", r.min, 38.0, 15.0, r.width(), &items, (c.high, c.on), (c.third, c.on_third), true) {
+            (t.bands, done) = (PRESETS[n].1, true);
+        }
+
+        // The curve, with a handle for each band
+        let sliders = 3.0 * 54.0;
+        let area = Rect::from_min_max(pos2(r.left(), r.top() + 48.0), pos2(r.right(), r.bottom() - 40.0 - sliders - 10.0));
+        ui.painter().rect_filled(area, 24, c.high);
+        let plot = Rect::from_min_max(area.min + vec2(8.0, 8.0), area.max - vec2(8.0, 26.0));
+        let step = plot.width() / 10.0;
+        let y = |db: f32| plot.center().y - (db / 15.0).clamp(-1.0, 1.0) * plot.height() / 2.0;
+        let n = (plot.width() / 3.0) as usize;
+        let xs: Vec<f32> = (0..=n).map(|k| plot.left() + plot.width() * k as f32 / n as f32).collect();
+        let curve = t.curve(xs.iter().map(|x| (BANDS[0] * 2f32.powf((x - plot.left()) / step - 0.5)).min(HIGH.1)));
+        let p = ui.painter();
+        p.line_segment([pos2(plot.left(), y(0.0)), pos2(plot.right(), y(0.0))], Stroke::new(1.5, c.dim.gamma_multiply(0.4)));
+        let mut under = Mesh::default();
+        for (k, (x, db)) in xs.iter().zip(&curve).enumerate() {
+            under.colored_vertex(pos2(*x, y(*db)), c.primary.gamma_multiply(0.35));
+            under.colored_vertex(pos2(*x, plot.bottom()), c.primary.gamma_multiply(0.05));
+            if k > 0 {
+                let k = 2 * k as u32;
+                under.add_triangle(k - 2, k - 1, k);
+                under.add_triangle(k - 1, k, k + 1);
+            }
+        }
+        p.add(under);
+        p.add(Shape::line(xs.iter().zip(&curve).map(|(x, db)| pos2(*x, y(*db))).collect(), Stroke::new(3.5, c.primary)));
+        for i in 0..10 {
+            let column = Rect::from_min_size(pos2(plot.left() + step * i as f32, plot.top()), vec2(step, area.bottom() - plot.top()));
+            let id = Id::unique(("band", i));
+            let b = ui.interact(column, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeVertical);
+            let name = if BANDS[i] >= 1000.0 { format!("{}k", BANDS[i] / 1000.0) } else { format!("{}", BANDS[i] as u32) };
+            if b.double_clicked() {
+                (t.bands[i], done) = (0.0, true);
+            } else if let Some(at) = b.interact_pointer_pos().filter(|_| b.dragged()) {
+                let db = (plot.center().y - at.y) / (plot.height() / 2.0) * 15.0;
+                t.bands[i] = ((db * 2.0).round() / 2.0).clamp(-MOST_DB, MOST_DB);
+            }
+            if b.has_focus() {
+                ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { vertical_arrows: true, ..Default::default() }));
+                let step = ui.input(|k| k.num_presses(Key::ArrowUp) as f32 - k.num_presses(Key::ArrowDown) as f32) * 0.5;
+                if step != 0.0 {
+                    (t.bands[i], done) = ((t.bands[i] + step).clamp(-MOST_DB, MOST_DB), true);
+                }
+            }
+            done |= b.drag_stopped();
+            b.widget_info(|| WidgetInfo::slider(true, t.bands[i] as f64, format!("{name} Hz, {} dB", t.bands[i])));
+            let (x, active) = (column.center().x, b.is_pointer_button_down_on() || b.dragged() || b.has_focus());
+            let p = ui.painter();
+            let grow = spring(ui.ctx(), id.with("grow"), if active { 1.0 } else if b.hovered() { 0.5 } else { 0.0 });
+            let knob = Rect::from_center_size(pos2(x, y(t.bands[i])), vec2(12.0 + 6.0 * grow, 26.0 + 4.0 * grow));
+            p.rect_filled(knob, (knob.width() / 2.0) as u8, c.on);
+            let (text, ink) = if active || b.hovered() { (format!("{:+}", t.bands[i]), c.on) } else { (name, c.dim) };
+            line(ui, pos2(x, area.bottom() - 14.0), Align2::CENTER_CENTER, &text, heavy(12.5), ink, step + 8.0);
+        }
+
+        // The sliders
+        let hz = |v: f32| if v >= 1000.0 { format!("{:.1} kHz", v / 1000.0) } else { format!("{v:.0} Hz") };
+        let mut top = area.bottom() + 10.0;
+        for (n, name) in ["Low cut, protects the cone", "High cut", "Loudness"].into_iter().enumerate() {
+            let (part, text) = match n {
+                0 => (to_part(t.low, LOW), hz(t.low)),
+                1 => (to_part(t.high, HIGH), if t.high >= HIGH.1 { "Off".into() } else { hz(t.high) }),
+                _ => (t.punch / MOST_DB, if t.punch == 0.0 { "Normal".into() } else { format!("+{} dB", t.punch) }),
+            };
+            let w = line(ui, pos2(r.right() - 6.0, top + 9.0), Align2::RIGHT_CENTER, &text, heavy(16.0), c.on, 120.0);
+            line(ui, pos2(r.left() + 6.0, top + 9.0), Align2::LEFT_CENTER, name, heavy(15.0), c.dim, r.width() - w - 24.0);
+            let bar = Rect::from_min_size(pos2(r.left(), top + 21.0), vec2(r.width(), 26.0));
+            let (new, end) = slider(ui, Id::unique(("cut", n)), bar, part, 1.0, c.primary, c.third, name, &text);
+            if let Some(p) = new {
+                let round = |v: f32| if v < 1000.0 { v.round() } else { (v / 100.0).round() * 100.0 };
+                match n {
+                    0 => t.low = round(from_part(p, LOW)),
+                    1 => t.high = if p > 0.985 { HIGH.1 } else { round(from_part(p, HIGH)) },
+                    _ => t.punch = (p * MOST_DB * 2.0).round() / 2.0,
+                }
+            }
+            done |= end;
+            top += 54.0;
+        }
+
+        let names = ["Small", "Medium", "Big", "Full range", "Sub"];
+        let foot = Rect::from_min_max(pos2(r.left(), r.bottom() - 34.0), r.max);
+        line(ui, pos2(foot.left() + 6.0, foot.center().y), Align2::LEFT_CENTER, &format!("Saved for {}", names[s.size as usize]), body(15.0), c.dim, foot.width() - 110.0);
+        let b = Button { id: Id::unique("reset"), rect: foot.with_min_x(foot.right() - 84.0), fill: c.high, ink: c.on, radius: 17.0, label: "Reset", icon: None, size: 14.0, enabled: t != s.size.tuning() };
+        if b.show(ui) {
+            (t, done) = (s.size.tuning(), true);
+        }
+        if t != s.tuning() {
+            self.engine.set_tuning(t);
+        }
+        if done {
+            self.engine.save();
+        }
     }
 }

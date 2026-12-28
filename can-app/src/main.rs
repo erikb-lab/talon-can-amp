@@ -4,6 +4,7 @@ mod engine;
 mod flash;
 mod log;
 mod sound;
+mod tune;
 mod ui;
 
 use engine::Engine;

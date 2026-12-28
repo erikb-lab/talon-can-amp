@@ -92,60 +92,15 @@ impl Resampler {
     }
 }
 
-/// Second order Butterworth.
-#[derive(Clone)]
-struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
-}
-
-impl Biquad {
-    fn new(high: bool, hz: f64) -> Biquad {
-        let w = 2.0 * PI * hz / RATE as f64;
-        let (alpha, c) = (w.sin() / 2f64.sqrt(), w.cos());
-        let a0 = 1.0 + alpha;
-        let m = if high { -(1.0 + c) } else { 1.0 - c };
-        let side = m.abs() / 2.0 / a0;
-        Biquad { b: [side, m / a0, side], a: [-2.0 * c / a0, (1.0 - alpha) / a0], z: [0.0; 2] }
-    }
-    fn run(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.z[0];
-        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
-        self.z[1] = self.b[2] * x - self.a[1] * y;
-        y
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Band {
-    Normal, // from 40 Hz
-    Full,   // from 10 Hz, which only removes what is not sound
-    Sub,    // 20 to 120 Hz
-}
-
-pub struct Shaper {
-    resampler: Resampler,
-    filters: Vec<Biquad>,
-    mid: Vec<f32>,
-}
+/// To 40 kHz mono.
+struct Shaper(Resampler);
 
 impl Shaper {
-    pub fn new(rate: u32, khz: f32, band: Band) -> Shaper {
-        let filters = match band {
-            Band::Normal => vec![Biquad::new(true, 40.0)],
-            Band::Full => vec![Biquad::new(true, 10.0)],
-            Band::Sub => vec![Biquad::new(true, 20.0), Biquad::new(false, 120.0), Biquad::new(false, 120.0)],
-        };
-        Shaper { resampler: Resampler::new(rate, khz), filters, mid: vec![] }
+    fn new(rate: u32, khz: f32) -> Shaper {
+        Shaper(Resampler::new(rate, khz))
     }
-    pub fn run(&mut self, mono: &[f32], out: &mut Vec<i16>) {
-        self.mid.clear();
-        self.resampler.run(mono, &mut self.mid);
-        out.extend(self.mid.iter().map(|x| {
-            let y = self.filters.iter_mut().fold(*x as f64, |x, f| f.run(x));
-            (y * 32767.0).round().clamp(-32768.0, 32767.0) as i16
-        }));
+    fn run(&mut self, mono: &[f32], out: &mut Vec<f32>) {
+        self.0.run(mono, out);
     }
 }
 
@@ -157,7 +112,7 @@ pub enum Got {
 
 pub trait Source {
     /// Appends up to `want` samples.
-    fn read(&mut self, want: usize, out: &mut Vec<i16>) -> Got;
+    fn read(&mut self, want: usize, out: &mut Vec<f32>) -> Got;
 }
 
 pub struct Tone {
@@ -171,11 +126,11 @@ impl Tone {
     }
 }
 impl Source for Tone {
-    fn read(&mut self, want: usize, out: &mut Vec<i16>) -> Got {
+    fn read(&mut self, want: usize, out: &mut Vec<f32>) -> Got {
         let (fade, to) = (RATE as f64 / 4.0, self.total.min(self.at + want));
         out.extend((self.at..to).map(|t| {
             let g = (t as f64 / fade).min((self.total - t) as f64 / fade).min(1.0);
-            (32767.0 * g * (2.0 * PI * self.hz * t as f64 / RATE as f64).sin()).round() as i16
+            (g * (2.0 * PI * self.hz * t as f64 / RATE as f64).sin()) as f32
         }));
         if self.at == self.total {
             return Got::End;
@@ -260,19 +215,19 @@ fn mix(all: &[f32], channels: usize, mono: &mut Vec<f32>) {
 
 /// Decodes in its own thread, a second or so ahead.
 pub struct Song {
-    from: Receiver<Vec<i16>>,
-    ready: VecDeque<i16>,
+    from: Receiver<Vec<f32>>,
+    ready: VecDeque<f32>,
 }
 
 impl Song {
-    pub fn new(path: PathBuf, start: f64, khz: f32, band: Band) -> Song {
+    pub fn new(path: PathBuf, start: f64, khz: f32) -> Song {
         let (to, from) = sync_channel(24);
         std::thread::spawn(move || {
             // If the built-in decoder fails, even halfway or by a crash, ffmpeg goes on from there.
             let sent = AtomicUsize::new(0);
-            let own = || decode(&path, start, khz, band, &to, &sent);
+            let own = || decode(&path, start, khz, &to, &sent);
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(own)).ok().flatten().is_none() {
-                decode_ffmpeg(&path, start + sent.load(Relaxed) as f64 / RATE as f64, khz, band, &to);
+                decode_ffmpeg(&path, start + sent.load(Relaxed) as f64 / RATE as f64, khz, &to);
             }
         });
         // Have something in hand before the amp switches on.
@@ -282,7 +237,7 @@ impl Song {
 }
 
 impl Source for Song {
-    fn read(&mut self, want: usize, out: &mut Vec<i16>) -> Got {
+    fn read(&mut self, want: usize, out: &mut Vec<f32>) -> Got {
         while self.ready.len() < want {
             match self.from.try_recv() {
                 Ok(v) => self.ready.extend(v),
@@ -298,7 +253,7 @@ impl Source for Song {
 }
 
 /// None: failed after `done` samples, and another decoder should go on.
-fn decode(path: &Path, start: f64, khz: f32, band: Band, to: &SyncSender<Vec<i16>>, done: &AtomicUsize) -> Option<()> {
+fn decode(path: &Path, start: f64, khz: f32, to: &SyncSender<Vec<f32>>, done: &AtomicUsize) -> Option<()> {
     let mut o = open(path)?;
     let mut skip = 0f64; // seconds still to drop, because a seek lands on a packet before the wanted moment
     if start > 0.0 {
@@ -340,7 +295,7 @@ fn decode(path: &Path, start: f64, khz: f32, band: Band, to: &SyncSender<Vec<i16
             continue;
         }
         if r != rate {
-            (shaper, rate) = (Some(Shaper::new(r, khz, band)), r);
+            (shaper, rate) = (Some(Shaper::new(r, khz)), r);
         }
         let mut out = Vec::new();
         shaper.as_mut()?.run(&mono[drop..], &mut out);
@@ -360,13 +315,13 @@ impl Drop for Kill {
     }
 }
 
-fn decode_ffmpeg(path: &Path, start: f64, khz: f32, band: Band, to: &SyncSender<Vec<i16>>) -> Option<()> {
+fn decode_ffmpeg(path: &Path, start: f64, khz: f32, to: &SyncSender<Vec<f32>>) -> Option<()> {
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error", "-nostdin", "-ss", &start.to_string(), "-i"]).arg(path);
     cmd.args(["-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"]).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = Kill(cmd.spawn().ok()?);
     let mut pipe = child.0.stdout.take()?;
-    let mut shaper = Shaper::new(48000, khz, band);
+    let mut shaper = Shaper::new(48000, khz);
     let (mut raw, mut have, mut mono) = (vec![0u8; 16384], 0, vec![]);
     loop {
         let n = pipe.read(&mut raw[have..]).ok()?;
@@ -438,10 +393,10 @@ impl Output {
         }
         Ok(Output { ring, quit, thread: Some(thread) })
     }
-    pub fn listen(&self, khz: f32, band: Band) -> Live {
+    pub fn listen(&self, khz: f32) -> Live {
         let all = self.ring.len();
         self.ring.take(all, &mut Vec::new());
-        Live { ring: self.ring.clone(), shaper: Shaper::new(LIVE_RATE, khz, band), mono: vec![] }
+        Live { ring: self.ring.clone(), shaper: Shaper::new(LIVE_RATE, khz), mono: vec![] }
     }
 }
 
@@ -516,7 +471,7 @@ pub struct Live {
 }
 
 impl Source for Live {
-    fn read(&mut self, want: usize, out: &mut Vec<i16>) -> Got {
+    fn read(&mut self, want: usize, out: &mut Vec<f32>) -> Got {
         self.mono.clear();
         // This PC's clock and the Talon's differ a little: drop what has piled up.
         let behind = self.ring.len();
@@ -536,14 +491,14 @@ mod tests {
     use super::*;
 
     /// Loudness of a tone after the way to 40 kHz, in dB, and whether other tones appeared.
-    fn through(rate: u32, hz: f64, khz: f32, band: Band) -> (f64, f64) {
+    fn through(rate: u32, hz: f64, khz: f32) -> (f64, f64) {
         let mono: Vec<f32> = (0..rate * 2).map(|i| (0.5 * (2.0 * PI * hz * i as f64 / rate as f64).sin()) as f32).collect();
-        let (mut s, mut out) = (Shaper::new(rate, khz, band), vec![]);
+        let (mut s, mut out) = (Shaper::new(rate, khz), vec![]);
         for part in mono.chunks(777) {
             s.run(part, &mut out);
         }
         assert!((out.len() as i64 - 80000).abs() < 100, "{} samples", out.len());
-        let y: Vec<f64> = out[20000..60000].iter().map(|v| *v as f64 / 32767.0 / 0.5).collect();
+        let y: Vec<f64> = out[20000..60000].iter().map(|v| *v as f64 / 0.5).collect();
         let (mut re, mut im) = (0.0, 0.0);
         for (i, v) in y.iter().enumerate() {
             let a = 2.0 * PI * hz * i as f64 / RATE as f64;
@@ -563,23 +518,15 @@ mod tests {
                 if hz > rate as f64 * 0.44 {
                     continue;
                 }
-                let (tone, rest) = through(rate, hz, 18.0, Band::Normal);
+                let (tone, rest) = through(rate, hz, 18.0);
                 assert!(tone.abs() < 0.3 && rest < -70.0, "{rate} {hz}: {tone:.2} dB, rest {rest:.0} dB");
             }
         }
         for (hz, khz) in [(21500.0, 18.0), (12500.0, 10.0), (17500.0, 15.0)] {
-            let (_, rest) = through(48000, hz, khz, Band::Normal);
-            let (tone, _) = through(48000, hz, khz, Band::Normal);
+            let (_, rest) = through(48000, hz, khz);
+            let (tone, _) = through(48000, hz, khz);
             assert!(rest < -60.0 && (tone < -60.0 || hz > 20000.0), "{hz} at {khz}: {tone:.0} {rest:.0}");
         }
-    }
-
-    #[test]
-    fn bands() {
-        let db = |hz, band| through(48000, hz, 18.0, band).0;
-        assert!((db(40.0, Band::Normal) + 3.0).abs() < 0.3 && db(15.0, Band::Normal) < -16.0);
-        assert!(db(25.0, Band::Full) > -0.3);
-        assert!(db(60.0, Band::Sub) > -1.0 && db(500.0, Band::Sub) < -45.0 && db(10.0, Band::Sub) < -11.0);
     }
 
     #[test]
@@ -601,7 +548,7 @@ mod tests {
             assert!((i.dur - 6.0).abs() < 0.15, "{ext} {}", i.dur);
             assert_eq!((i.title.as_str(), i.artist.as_str()), ("Höh & <b>", "Me"), "{ext}");
             for (start, want) in [(0.0, 400.0), (3.0, 700.0)] {
-                let mut s = Song::new(path.clone(), start, 18.0, Band::Normal);
+                let mut s = Song::new(path.clone(), start, 18.0);
                 let mut out = vec![];
                 loop {
                     match s.read(5000, &mut out) {
@@ -613,7 +560,7 @@ mod tests {
                 let secs = out.len() as f64 / RATE as f64;
                 assert!((secs - (6.0 - start)).abs() < 0.15, "{ext} from {start}: {secs}");
                 let part = &out[12000..32000]; // 0.3 to 0.8 s: inside one step
-                let ups = part.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as f64 * 2.0;
+                let ups = part.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64 * 2.0;
                 assert!((ups - want).abs() <= 4.0, "{ext} from {start}: {ups} Hz");
             }
             println!("{ext} ok");
@@ -633,7 +580,7 @@ mod tests {
         assert!(ours.lines().any(|l| l.trim().starts_with("Flags:") && l.contains("HARDWARE")), "{ours}");
         let mut play = Command::new("ffmpeg").args(["-v", "error", "-re", "-f", "lavfi", "-i", "sine=440:d=2,volume=8", "-f", "pulse", "-device", "talon_amp_test", "x"]).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(900));
-        let mut live = out.listen(18.0, Band::Normal);
+        let mut live = out.listen(18.0);
         let mut got = vec![];
         for _ in 0..60 {
             std::thread::sleep(Duration::from_millis(10));
@@ -642,7 +589,7 @@ mod tests {
         play.wait().unwrap();
         assert!(got.len() > 18000 && got.len() < 28000, "{}", got.len());
         let part = &got[got.len() - 16000..];
-        let ups = part.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as f64 / 0.4;
+        let ups = part.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64 / 0.4;
         assert!((ups - 440.0).abs() < 8.0, "{ups} Hz");
         drop(out);
         let list = Command::new("pactl").args(["list", "short", "sinks"]).output().unwrap();
